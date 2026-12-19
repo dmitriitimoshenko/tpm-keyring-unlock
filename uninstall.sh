@@ -119,12 +119,48 @@ fi
 
 # --- 1. remove the PAM stack line ---------------------------------------
 # Scans every /etc/pam.d/ service, not just ones named after fingerprints:
-# install.sh patches any service with an auth-phase pam_gnome_keyring.so
-# line (gdm-password included, once system-wide fingerprint auth is on).
+# install.sh patches any service with an auth-phase keyring line,
+# pam_gnome_keyring.so or pam_oo7.so (gdm-password included, once system-wide
+# fingerprint auth is on).
+FINGERPRINT_MARKER="$DATA_DIR/$PAM_FINGERPRINT_COPY_MARKER"
 for f in /etc/pam.d/*; do
   [ -f "$f" ] || continue
   if [[ "$f" =~ $PAM_NON_SERVICE_RE ]]; then continue; fi
   if ! grep -q pam_tpm_keyring_authtok.so "$f"; then continue; fi
+  # A gdm-fingerprint install.sh created as a copy of the vendor file (Fedora
+  # 45; GitHub issue #31). While it is still that file plus the three lines,
+  # deleting it is the whole undo: libpam reads the vendor file again. Once it
+  # differs - gdm updated the vendor file, or somebody edited the copy - the
+  # copy stays and only the three lines go, which the marker proves are this
+  # tool's. See bin/lib.sh, PAM_FINGERPRINT_COPY_MARKER.
+  if [ "$f" = "/etc/pam.d/$PAM_FINGERPRINT_SERVICE" ] && [ -f "$FINGERPRINT_MARKER" ] \
+    && pam_keyring_lines_are_ours "$f"; then
+    FINGERPRINT_VENDOR="$(pam_config_file "$PAM_FINGERPRINT_SERVICE" /usr/lib/pam.d || true)"
+    if [ -n "$FINGERPRINT_VENDOR" ] && pam_fingerprint_copy_is_pristine "$f" "$FINGERPRINT_VENDOR"; then
+      echo "install.sh created $f as a copy of $FINGERPRINT_VENDOR, with the TPM"
+      echo "helper and two keyring lines added. It is unchanged since."
+      if confirm "Delete the copy, so libpam reads $FINGERPRINT_VENDOR again?"; then
+        backup_pam_file "$f"
+        sudo rm -f "$f"
+        rm -f "$FINGERPRINT_MARKER"
+        echo "Deleted (backed up as $f.bak-$RUN_TS)."
+      fi
+      continue
+    fi
+    echo "install.sh created $f as a copy of ${FINGERPRINT_VENDOR:-the vendor file}, and"
+    echo "without its three lines it no longer matches that file: gdm updated it, or"
+    echo "somebody edited the copy. To see what differs:"
+    echo "  diff ${FINGERPRINT_VENDOR:-/usr/lib/pam.d/$PAM_FINGERPRINT_SERVICE} $f"
+    if confirm "Remove the three lines, and keep the copy?"; then
+      REWRITTEN="$(mktemp)"
+      pam_keyring_lines_remove <"$f" >"$REWRITTEN"
+      pam_file_write "$f" "$REWRITTEN"
+      rm -f "$REWRITTEN" "$FINGERPRINT_MARKER"
+      echo "Removed (previous content backed up as $f.bak-$RUN_TS). Delete the copy"
+      echo "yourself to have libpam read ${FINGERPRINT_VENDOR:-the vendor file} again."
+    fi
+    continue
+  fi
   # A gdm-fingerprint that had no keyring line of its own got the keyring
   # lines from install.sh along with ours (Fedora's; GitHub issue #23). Those
   # are this tool's too, so they go as well - but only on proof: the copy
@@ -144,8 +180,8 @@ for f in /etc/pam.d/*; do
     continue
   fi
   echo "Found the injected line in $f"
-  if pam_keyring_lines_are_ours "$f"; then
-    echo "The two pam_gnome_keyring.so lines beside it match the ones install.sh"
+  if KEYRING_MODULE="$(pam_keyring_lines_module "$f")"; then
+    echo "The two pam_${KEYRING_MODULE}.so lines beside it match the ones install.sh"
     echo "adds, but no pre-install copy (.bak-*) proves this tool put them there,"
     echo "so they stay. They never vote; delete them by hand if you did not add"
     echo "them yourself."
@@ -156,6 +192,12 @@ for f in /etc/pam.d/*; do
     echo "Removed (previous content backed up as $f.bak-$RUN_TS)."
   fi
 done
+# The copy's marker outlives nothing it could still claim: the copy deleted by
+# hand or by the steps above, or our line gone from it.
+if [ -f "$FINGERPRINT_MARKER" ] \
+  && ! grep -qs pam_tpm_keyring_authtok.so "/etc/pam.d/$PAM_FINGERPRINT_SERVICE"; then
+  rm -f "$FINGERPRINT_MARKER"
+fi
 
 # --- 1b. undo the fingerprint attempt-stack edit -------------------------
 # Two ways back, best first:

@@ -40,6 +40,8 @@ make test-runtime    # just the PAM module's runtime behavior
 make test-packaging  # just the per-distro dependency/compile/detection checks
 make test-vm      # real TPM/Secure Boot round trip in a VM (opt-in, see below)
 make test-vm-selinux  # the same on Fedora, SELinux enforcing (opt-in, not in CI)
+make test-vm-fedora45 # Fedora 45: gdm in /usr/lib/pam.d, oo7 (opt-in, not in CI)
+make test-vm-gdm      # real GDM logins by finger, across the 44 -> 45 upgrade (opt-in)
 make build        # compile the module locally, no tests
 ```
 

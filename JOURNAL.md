@@ -8031,3 +8031,280 @@ release workflow's five-file check, run locally: all 1.7.1.
 Not checked: the service on the owner's Framework, under the real system
 manager, blinking on a real prompt. That needs root, so it waits for the
 owner's own `./install.sh --upgrade` on this branch.
+
+## Fedora 45: gdm moved to /usr/lib/pam.d, and oo7 replaced gnome-keyring (2026-12-19, GitHub issue #31)
+
+Reported from a Fedora 44 -> 45 GNOME upgrade, with 1.7.1 installed from the
+Build Service's Fedora_44 repository: after the upgrade the keyring no longer
+unlocks at fingerprint logins. The reporter's `ls /etc/pam.d | grep gdm` held
+only `.bak-*` copies of this tool and `.rpmsave` files, and their edit says
+oo7-daemon is the secrets service now and pam_oo7 "receives no password".
+They asked whether the Fedora 44 package is safe to re-run on 45, and whether
+the tool can be adapted.
+
+Everything below was checked against the packages themselves, in a
+`fedora:45` container: gdm-51.2-1.fc45, gnome-shell-51.2-1.fc45,
+pam_oo7-0.7.3-4.fc45, oo7-daemon-0.7.3-4.fc45, authselect-1.8.0-1.fc45,
+pam-1.7.2-4.fc45, selinux-policy-targeted-45.33-1.fc45.
+
+### Three changes in Fedora 45, each enough on its own
+
+1. **gdm ships its PAM files in /usr/lib/pam.d, none in /etc/pam.d.**
+   `rpm -ql gdm | grep pam` lists `/usr/lib/pam.d/gdm-{autologin,fingerprint,
+   launch-environment,password,smartcard,switchable-auth}` and a new
+   `*-auth-substack` beside most of them. gdm-50.3-1.fc44 has them in
+   /etc/pam.d as `%config` (rpm's `FILEFLAGS:fflags` says `c`); a modified
+   config file that a package stops shipping is renamed to `.rpmsave`. Every gdm file this tool had edited was modified, so
+   every one became `.rpmsave`, and libpam went to the vendor files, which do
+   not have the helper. The module stopped running at all. Nothing failed
+   loudly: logins work, the keyring stays locked.
+2. **oo7 replaced gnome-keyring.** `rpm -q --obsoletes pam_oo7 oo7-daemon`:
+   `gnome-keyring-pam < 51`, `gnome-keyring < 51`, and Fedora 44 has 50.0 of
+   both, so the upgrade swapped them out. gnome-keyring 51.1 is still in the repository and can be
+   installed again. Fedora's own gdm stacks now name both modules, with the
+   dash, gnome-keyring's first:
+
+       auth     [success=done ignore=ignore default=bad] pam_selinux_permit.so
+       auth        substack      gdm-password-auth-substack
+       -auth       optional      pam_gnome_keyring.so
+       -auth       optional      pam_oo7.so
+       auth        include       postlogin
+       ...
+       -session    optional      pam_gnome_keyring.so auto_start
+       -session    optional      pam_oo7.so auto_start
+
+   gdm-fingerprint still has no keyring line at all.
+3. **GNOME Shell 51 offers no fingerprint at the first login.** From the
+   gresource in `libshell-51.so`, `/org/gnome/shell/gdm/authServicesLegacy.js`:
+
+       _connectFingerprintManager() {
+           if (!this._reauthOnly)
+               return;
+
+   so gdm-fingerprint is started only to unlock a running session. Upstream's
+   reasoning, per the Fedora discussion thread the reporter's bug links
+   (RHBZ #2549082): a finger does not unlock the keyring. On a stock GNOME 51
+   the first login is by password, which unlocks the keyring by itself, and
+   the prompt this tool removes never comes up. The reporter runs a community
+   workaround, a `G_RESOURCE_OVERLAYS` drop-in for `org.gnome.Shell@gdm` that
+   patches that check out, which is why they hit the problem. That workaround
+   is outside this tool and not reviewed here.
+
+### pam_oo7, read before it was vetted
+
+pam/src/lib.rs of oo7 0.7.3 (from oo7-0.7.3-4.fc45.src.rpm):
+
+- `pam_sm_authenticate`: `pam_get_user`, then `pam_get_item(PAM_AUTHTOK)` -
+  never `pam_get_authtok`, so it never prompts - and, when there is a token,
+  `pam_set_data("oo7_stashed_password")`. It returns `PAM_SUCCESS` on every
+  path but two: `pam_get_user`'s own error, and `PAM_AUTHTOK_RECOVER_ERR` when
+  `pam_set_data` fails. It compares the token with nothing. It reads no
+  arguments in that phase.
+- `pam_sm_open_session`: takes the stored token (falling back to
+  `PAM_AUTHTOK`), forks, the child drops groups and switches to the user's
+  uid and gid, then sends it to `/run/user/$UID/oo7-pam.sock` after checking
+  that path is a socket, not a symlink, owned by that uid. With `auto_start`
+  and no socket, it starts `/usr/libexec/oo7-daemon-login` with the secret
+  on a pipe instead. Always `PAM_SUCCESS`. (pam_oo7's README says
+  `$XDG_RUNTIME_DIR/oo7/pam.sock`; the code is what counts.)
+
+So it does what pam_gnome_keyring does with the token: it hands it to a
+daemon of the same user, and cannot turn it into a login. On the vetted list
+(`PAM_AFTER_TOKEN_MODULE_RE`) and the passive list
+(`PAM_AUTH_PASSIVE_MODULE_RE`). And it reports success with or without a
+token, so where this tool adds it, it gets `[default=ignore]`, for the reason
+pam_gnome_keyring does (review of PR #24).
+
+### What 1.7.1 does on Fedora 45
+
+From the code, then measured (below): no /etc/pam.d file has a keyring line,
+/etc/pam.d/gdm-fingerprint does not exist, so nothing is a candidate and no
+stack is wired. `pam_stacks_outside` lists the four vendor stacks, refused
+with "libpam reads it from /usr/lib/pam.d ... copy it there, then re-run".
+SELinux is planned only when a stack is wired, so nothing is loaded. It
+still builds the module, and seals. Safe, and useless.
+
+Following its hint makes it worse. A hand copy of gdm-fingerprint is refused
+("pam_gnome_keyring.so is not installed"), and with gnome-keyring-pam 51.1
+installed again to get past that, the token would go to gnome-keyring while
+oo7 keeps the secrets. A hand copy of gdm-password is refused for pam_oo7,
+which was not vetted.
+
+### The changes
+
+The repo owner chose full support (2026-12-19), over refusing clearly with a
+manual recipe, or a reply only.
+
+- **Both modules are keyring lines.** `PAM_KEYRING_AUTH_RE` matches
+  `pam_gnome_keyring.so` or `pam_oo7.so`. The candidate grep, the anchor, the
+  re-check before a write, the vendor-stack listing and the add-path
+  preconditions use it. `PAM_GNOME_KEYRING_AUTH_RE` stays for the tests that
+  pin its own behaviour.
+- **The helper goes above the first keyring line, once.** The writer was
+  `sed /RE/i`, which inserts above every match, and the anchor check refused
+  anything but exactly one keyring line. Fedora 45's two would have had two
+  helper lines. Now `pam_tpm_line_insert` uses GNU sed's `0,/re/` range, and
+  `_pam_keyring_anchor_is_single` asks that every physical match be a whole
+  logical line (no comment, no continuation) and that there be as many
+  physical as logical matches. Then the two sets are the same lines, and their
+  first members the same line: what the writer writes above is what the check
+  checks below. The second keyring line is a line after the helper, vetted
+  like any other. Stacks with two pam_gnome_keyring lines, refused before,
+  pass now on the same grounds.
+- **The add path names one module.** `pam_keyring_module_pick`: the one of
+  the two that is installed; with both, whichever daemon owns
+  `org.freedesktop.secrets` on the user's session bus right now
+  (`busctl --user call ... GetConnectionUnixProcessID`, which activates
+  nothing, then `/proc/PID/comm`); with neither, or both and no owner, a
+  refusal. Never both modules: the token would go to a second daemon with no
+  use for it. Fedora's own stacks do name both; this tool does not have to.
+  The lines it recognises and takes out are either module's
+  (`pam_keyring_lines_module`, the provenance check takes a filter per
+  module), whichever an earlier run picked.
+- **gdm-fingerprint from the vendor directory.** When /etc/pam.d has none and
+  libpam reads one elsewhere, install.sh asks `Create the copy? [Y/n]`, after
+  saying that the copy replaces the vendor file for good. Asked as its own
+  question rather than folded into the plan's one approval, as the polkit
+  copy is, because the cost is of a different kind from the plan's edits.
+  Enter says yes: unlike polkit's line, the copy adds no way in. The copy is
+  `install -m 0644` of the vendor file plus the three lines, checked the way
+  every add is, then read back: libpam has to resolve gdm-fingerprint to it,
+  and it has to be the vendor file plus the lines byte for byte. A marker in
+  `$DATA_DIR` (`gdm-fingerprint-copy`, the vendor path on its last line) is
+  the provenance, as for polkit.
+- **Undo.** uninstall.sh deletes the copy, backed up, while it is the vendor
+  file plus the lines byte for byte (`pam_fingerprint_copy_is_pristine`).
+  Otherwise gdm has updated the vendor file or somebody edited the copy, and
+  it takes out only the three lines, keeps the copy, and prints the `diff` to
+  run. install.sh's own un-wiring of a copy the re-check refuses deletes it on
+  the same condition. A later install.sh run that finds the copy no longer
+  pristine says so, with the diff and `sudo rm` of the copy, and changes
+  nothing: the difference may be somebody's own edit.
+- **The mask step** is left out of the plan when there are no gnome-keyring
+  user units to mask, as on Fedora 45. It used to promise a mask the run then
+  reported it had nothing to do for.
+
+### Rejected
+
+- **Writing both modules' lines, as Fedora does.** It works whichever daemon
+  runs, but it sends the password to both, one of them for nothing. With only
+  one module installed (every upgraded Fedora 45), picking is free.
+- **Refreshing a stale copy from the new vendor file automatically.** It
+  would keep gdm's updates flowing, but a copy that differs may hold the
+  admin's own edit, and the round trip cannot tell the two apart. Said
+  instead, with what to run.
+- **Listing the vendor gdm-fingerprint with "copy it there"** as before.
+  On Fedora 45 every gdm stack is a vendor stack, so that left the tool doing
+  nothing there unless the user followed a hint that, with the module as it
+  was, led to the wrong keyring.
+- **oo7's own credential.** oo7-daemon reads a systemd credential named
+  `oo7.keyring-encryption-password` at start (`ImportCredential=` in its
+  unit; `systemd-creds encrypt --user`, TPM-bound). No PAM, no SELinux rule.
+  But the user manager starts it for any session, `ssh` with a key included,
+  so the keyring would open on logins that never offered a finger or a
+  password. Not taken.
+
+### Known limits
+
+- The marker lives in the user's `$DATA_DIR`, like polkit's. uninstall.sh's
+  "Delete the TPM-sealed secret" removes that directory; answered yes while
+  the copy is kept, the next uninstall can no longer prove the copy is this
+  tool's, and takes out only the helper's line.
+- Which daemon owns the name is told by process name. A process of the same
+  user could pretend; it could read that user's keyring anyway.
+- No `Fedora_45` target on the Build Service yet: project configuration, not
+  this repository.
+
+### A refusal with no reason in it
+
+`pam_keyring_module_pick` first printed the module and set
+`PAM_KEYRING_MODULE_REFUSAL`, and install.sh called it as
+`PLANNED_KEYRING_MODULE="$(pam_keyring_module_pick ...)"`. The assignment
+inside `$(...)` happens in a subshell, so install.sh would have printed
+"gdm-fingerprint:" and nothing after it. Reproduced:
+`reason seen by caller: []`. Neither the unit tests nor the VM test saw it:
+the test's own wrapper called the function and read the variable in the same
+subshell, and the VM has one module installed, so nothing is refused there.
+Found on a re-read. The function now answers in `PAM_KEYRING_MODULE_PICK`, as
+every other check in bin/lib.sh answers in variables, and the tests call it
+the way install.sh does.
+
+### Verified
+
+- `make test-vm-fedora45`, new (Fedora Cloud 45-1.4, SELinux enforcing,
+  swtpm, Secure Boot): 50 of 50. 1.7.1 from its tag first: exit 0, every file
+  in /etc/pam.d and /usr/lib/pam.d with the checksum it had, no SELinux module,
+  gdm-fingerprint listed as read from /usr/lib/pam.d. Then this branch: the
+  copy matches the checked-in file, `0644 root etc_t`, nothing else changed;
+  `gdm-fingerprint` run as `xdm_t` through auth and session unseals, pam_oo7
+  logs "Stashed password to try later in open session" and "Successfully sent
+  secret to oo7 daemon", no AVC, and the Login collection goes from
+  `Locked: true` to `false` and gives back the stored item.
+- `make test-vm-selinux` (Fedora 44, gnome-keyring): 43 of 43.
+- `make test-vm` (Ubuntu 24.04, gnome-keyring): 48 of 48.
+- `test/unit-regex-test.sh`: 399 ok. `test/led-test.sh`: 136.
+  `test/upgrade-test.sh`: 44. The runtime container and the five distribution
+  containers pass. arm64 skipped here.
+- shellcheck: only notes of kinds the files already carry.
+- `sesearch -A -s xdm_t -t tpm_device_t -c chr_file` on Fedora 45's policy is
+  empty, so the SELinux module is needed there as on 44.
+
+Not checked: a real GDM on Fedora 45 with a real reader and the reporter's
+shell workaround, the upgrade itself from 44 to 45 (the VM starts as 45 with
+gdm's files put in place from the fixtures), and a machine with both keyring
+modules installed, which only the unit tests cover, with the daemon stubbed.
+**[Superseded the same day for GDM, the workaround and the upgrade: see "On a
+real desktop" below. A real reader is still not checked.]**
+
+**Why 1.7.2.** The owner's call (2026-12-19). The branch was first bumped to
+1.8.0, counting the oo7 support and the copy of gdm-fingerprint as new
+features; the owner wants it out as a patch release.
+
+**README cut from 727 lines to about 250** (the owner's call, 2026-12-19: it
+was far too long and grew with every change). It keeps what a user needs to
+install, upgrade, judge, repair and remove the tool. The reasoning behind each
+piece is in this journal, and goes here from now on, not there. The long text
+as it was: `git show v1.7.1:README.md`; what it would have gained for Fedora
+45 is this entry. Every section the scripts point at by name is still there:
+"How it works", "SELinux", "Power-button LED", "Fingerprint for `sudo`", "What
+this protects". SECURITY.md linked to an anchor README no longer had; fixed.
+
+### On a real desktop: GDM, a virtual finger, and the upgrade itself
+
+The owner asked for a VM test of the whole case, then for it to stay as a
+test: `test/vm/run-gdm-upgrade-test.sh` (`make test-vm-gdm`). test/README had
+called this too heavy to automate. What made it feasible: Fedora's libfprint
+is built with the virtual drivers, so `FP_VIRTUAL_DEVICE=/run/.../sock` in
+fprintd's environment gives a reader that enrols and matches on `SCAN name`
+written to that socket. The keyboard is QEMU's, over QMP. fprintd's own domain
+is made permissive for the socket; `xdm_t` stays enforcing.
+
+What it showed, first by hand and then in the script:
+
+- Fedora 44 with 1.7.1: GDM says "(or swipe finger across reader)", the finger
+  logs in, gnome-keyring is unlocked.
+- After `dnf system-upgrade` to 45, `/etc/pam.d` holds exactly the reporter's
+  four `.rpmsave` files, and the finger logs in to a locked keyring. The issue,
+  reproduced.
+- Stock GNOME 51 starts no `gdm-fingerprint` at the first login and shows only
+  the password field, as its source said.
+- With this branch's `--upgrade` the sealed secret is kept, and the next
+  finger login unlocks oo7, which has taken over the keyring file from Fedora
+  44 with what was stored in it.
+- Three wrong fingers: the helper unseals, pam_oo7 logs "Stashed password to
+  try later in open session", and the login is still refused
+  (`op=PAM:authentication grantors=? ... res=failed`). No session opens, so the
+  token never reaches a daemon. That is what "none of the three can vote" has
+  to mean, seen on a real GDM. The test asks for the refusal in the audit log,
+  because "nobody is logged in" alone also passes when the touch got lost.
+
+Dead ends:
+
+- Patching only `if (!this._reauthOnly)` out of gnome-shell, or that and
+  `softReset`, leaves the greeter on an empty prompt after a cold boot: it
+  resets when fprintd reports the reader, before a user is picked. The version
+  in RHBZ #2549082, comment 3, has four changes and works.
+- An ssh login as the user starts their systemd instance and the secrets daemon
+  with it, before GDM does. The test looks at everything as root.
+- `ausearch` reads stdin when it is not a terminal and hangs over ssh without
+  `--input-logs`.

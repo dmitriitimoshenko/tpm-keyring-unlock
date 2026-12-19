@@ -16,7 +16,7 @@ treat a public report as a mistake.
 
 ## What's in scope, and what is known already
 
-Read [the threat model](README.md#threat-model-honestly) first. Two things
+Read [the threat model](README.md#what-this-protects-and-what-it-doesnt) first. Two things
 there are deliberate and already documented, so they aren't findings:
 
 - **Anyone with your running, logged-in machine can read the unsealed

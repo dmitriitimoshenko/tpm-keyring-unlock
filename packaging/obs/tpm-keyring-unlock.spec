@@ -3,7 +3,7 @@
 # Built by OBS from the tarball that _service pulls from the git tag.
 #
 Name:           tpm-keyring-unlock
-Version:        1.7.1
+Version:        1.7.2
 Release:        0
 Summary:        TPM-backed unlock of the GNOME login keyring at login
 License:        MIT
@@ -91,6 +91,18 @@ fi
 %{_bindir}/tpm-keyring-unlock-deconfigure
 
 %changelog
+* Sat Dec 19 2026 Dmitrii Timoshenko <dmitrii.timoshenko16@gmail.com> - 1.7.2-0
+- Fedora 45: oo7 instead of gnome-keyring. pam_oo7 reads PAM_AUTHTOK the
+  way pam_gnome_keyring does, so the helper works with it as it is. It is
+  now vetted to run after the helper, and the helper goes above the first
+  keyring line, as Fedora's stacks carry both.
+- Fedora 45's gdm ships its PAM files in /usr/lib/pam.d only, and an
+  upgrade from 44 left the ones this tool had edited as .rpmsave. The
+  configure step now offers /etc/pam.d/gdm-fingerprint as a copy of the
+  vendor file with the helper and the pam_oo7 lines added, and asks first.
+  Run tpm-keyring-unlock-configure --upgrade after the upgrade. uninstall
+  deletes the copy again while it is unchanged.
+
 * Mon Nov 16 2026 Dmitrii Timoshenko <dmitrii.timoshenko16@gmail.com> - 1.7.1-0
 - The power-button LED service of 1.7.0 never started. systemd refused its
   throwaway user, whose name was the service's group's (status 217/USER).
