@@ -8202,7 +8202,7 @@ manual recipe, or a reply only.
   unit; `systemd-creds encrypt --user`, TPM-bound). No PAM, no SELinux rule.
   But the user manager starts it for any session, `ssh` with a key included,
   so the keyring would open on logins that never offered a finger or a
-  password. Mentioned in README as the user's option, not taken.
+  password. Not taken.
 
 ### Known limits
 
@@ -8253,3 +8253,16 @@ Not checked: a real GDM on Fedora 45 with a real reader and the reporter's
 shell workaround, the upgrade itself from 44 to 45 (the VM starts as 45 with
 gdm's files put in place from the fixtures), and a machine with both keyring
 modules installed, which only the unit tests cover, with the daemon stubbed.
+
+**Why 1.7.2.** The owner's call (2026-12-19). The branch was first bumped to
+1.8.0, counting the oo7 support and the copy of gdm-fingerprint as new
+features; the owner wants it out as a patch release.
+
+**README cut from 727 lines to about 250** (the owner's call, 2026-12-19: it
+was far too long and grew with every change). It keeps what a user needs to
+install, upgrade, judge, repair and remove the tool. The reasoning behind each
+piece is in this journal, and goes here from now on, not there. The long text
+as it was: `git show v1.7.1:README.md`; what it would have gained for Fedora
+45 is this entry. Every section the scripts point at by name is still there:
+"How it works", "SELinux", "Power-button LED", "Fingerprint for `sudo`", "What
+this protects". SECURITY.md linked to an anchor README no longer had; fixed.

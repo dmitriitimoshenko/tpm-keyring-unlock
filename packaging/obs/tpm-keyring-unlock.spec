@@ -3,7 +3,7 @@
 # Built by OBS from the tarball that _service pulls from the git tag.
 #
 Name:           tpm-keyring-unlock
-Version:        1.8.0
+Version:        1.7.2
 Release:        0
 Summary:        TPM-backed unlock of the GNOME login keyring at login
 License:        MIT
@@ -91,7 +91,7 @@ fi
 %{_bindir}/tpm-keyring-unlock-deconfigure
 
 %changelog
-* Sat Dec 19 2026 Dmitrii Timoshenko <dmitrii.timoshenko16@gmail.com> - 1.8.0-0
+* Sat Dec 19 2026 Dmitrii Timoshenko <dmitrii.timoshenko16@gmail.com> - 1.7.2-0
 - Fedora 45: oo7 instead of gnome-keyring. pam_oo7 reads PAM_AUTHTOK the
   way pam_gnome_keyring does, so the helper works with it as it is. It is
   now vetted to run after the helper, and the helper goes above the first

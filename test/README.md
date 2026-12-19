@@ -140,23 +140,9 @@ actually runs there, never skips.
   keyring line or a moved session line make the file no longer provably
   ours, so `uninstall.sh` takes only its own line out. The stacks Fedora 44
   ships with a keyring line keep their verdict.
-  Fedora 45 (GitHub issue #31) has its own block, against
-  `test/fixtures/pam.d/fedora45/`: gdm-51.2-1.fc45's files in `usr-lib/`,
-  where Fedora 45 ships every one of them, and authselect-1.8.0's local
-  profile in `etc/`. Its `gdm-password` has two keyring lines,
-  `pam_gnome_keyring.so` and then `pam_oo7.so`: both count as anchors, the
-  stack passes with `pam_oo7` vetted, and the writer adds one line, above the
-  first, and nothing else. A comment on the second keyring line, or
-  `pam_unix.so` between the two, is a refusal. The vendor `gdm-fingerprint`
-  is what a copy would be made of, but not once `/etc/pam.d` has one, or a
-  broken link by that name. With `pam_oo7`'s lines it has to match
-  `test/fixtures/expected/fedora45-gdm-fingerprint`, read by eye; it is
-  recognised as install.sh's whichever module is set, the lines come out
-  byte for byte, the pre-install copy proves them ours, and the copy counts
-  as pristine until the vendor file changes. Which module the lines name:
-  the one installed, or with both, the one whose daemon owns
-  `org.freedesktop.secrets` (stubbed), and with neither or no daemon, a
-  refusal.
+  Fedora 45 (GitHub issue #31) has its own block, against the stock files in
+  `test/fixtures/pam.d/fedora45/`: two keyring lines in one stack, the copy
+  of `gdm-fingerprint` with `pam_oo7`'s lines, and which module gets named.
   The review of PR #24 added a block of its own, each check failing on the
   code as that PR first had it: the keyring lines carry `[default=ignore]`,
   so they cannot vote; a phase counts only with a module in it, so an
@@ -477,34 +463,13 @@ Fedora's mirrors at boot.
 test/vm/run-fedora45-test.sh   # or: make test-vm-fedora45
 ```
 
-The SELinux layer's harness on Fedora 45's cloud image (GitHub issue #31).
-gdm 51.2 ships its PAM files in `/usr/lib/pam.d` only, so they go there from
-`test/fixtures/pam.d/fedora45/usr-lib`, and `pam_oo7` and `oo7-daemon` keep
-the secrets, with no gnome-keyring installed.
-
-- **Release 1.7.1 first**, the version the issue was filed against, from
-  this checkout's tag: every file in `/etc/pam.d` and `/usr/lib/pam.d` is
-  byte for byte as before, no SELinux module is loaded, and the run says
-  `gdm-fingerprint` is read from `/usr/lib/pam.d`. Its `uninstall.sh` then
-  cleans up.
-- **A locked oo7 keyring with a known password.** `oo7-daemon` creates the
-  Login keyring from the secret `oo7-daemon-login` hands it, and comes back
-  locked when restarted without one.
-- **install.sh** asks to create `/etc/pam.d/gdm-fingerprint`, naming
-  `pam_oo7`, and writes exactly `test/fixtures/expected/fedora45-gdm-fingerprint`,
-  `0644 root` and `etc_t`. libpam reads it, the vendor file and every other
-  PAM file are untouched, the marker is written, the policy module loaded,
-  and no gnome-keyring units are masked, there being none.
-- **gdm-fingerprint as `xdm_t`, auth and session**: the helper unseals,
-  `pam_oo7` stores the token and sends it to the user's `oo7-daemon`, no AVC,
-  and the Login keyring is unlocked and gives back what was stored in it.
-- **A second run** asks nothing about the copy and leaves it as it is.
-- **uninstall.sh** deletes the copy and its marker, and libpam reads the
-  vendor file again. After a reinstall and a change to the vendor file, the
-  way a gdm update changes it, install.sh says the copy no longer matches,
-  and uninstall.sh keeps the copy and takes out only the three lines.
-
-Opt-in and not in CI, for the same reasons as the SELinux layer.
+The SELinux layer's harness on Fedora 45's cloud image (GitHub issue #31),
+with gdm's PAM files in `/usr/lib/pam.d` only and oo7 in place of
+gnome-keyring. It runs 1.7.1 first and checks that no PAM file changes. Then
+install.sh creates the copy of `gdm-fingerprint`, the stack runs as `xdm_t`,
+and `oo7-daemon` has to unlock the login keyring with the password from the
+TPM. uninstall.sh has to delete the copy, or keep it when gdm has updated the
+original. Opt-in and not in CI, for the same reasons as above.
 
 ## What even the VM layer doesn't cover, and why
 
