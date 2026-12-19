@@ -55,6 +55,27 @@ find_pam_module_dir() {
 # GDM-based stacks write the same line without it.
 PAM_GNOME_KEYRING_AUTH_RE='^\s*-?auth\s+(\S+|\[[^]]*\])\s+pam_gnome_keyring\.so'
 
+# The keyring line our module goes above: pam_gnome_keyring.so or pam_oo7.so,
+# the same two control syntaxes and the same optional dash. Fedora 45 replaced
+# gnome-keyring with oo7 (pam_oo7 and oo7-daemon obsolete gnome-keyring-pam
+# and gnome-keyring < 51), and its gdm stacks carry both modules, one line
+# each, gnome-keyring's first:
+#
+#   -auth       optional      pam_gnome_keyring.so
+#   -auth       optional      pam_oo7.so
+#
+# pam_oo7 0.7.3 takes PAM_AUTHTOK the way pam_gnome_keyring does: in auth it
+# reads the item with pam_get_item (it never prompts and never checks it),
+# keeps a copy with pam_set_data, and in open_session hands it to the user's
+# oo7-daemon over a socket in the user's runtime directory, from a child that
+# has dropped to the user's uid. GitHub issue #31; JOURNAL.md, 2026-12-19.
+PAM_KEYRING_AUTH_RE='^\s*-?auth\s+(\S+|\[[^]]*\])\s+pam_(gnome_keyring|oo7)\.so'
+
+# Any mention of a keyring module or this tool's own, in any phase, comments
+# included: what makes a file "somebody's arrangement" to the add path, and a
+# backup "keyring-free" to the provenance checks.
+PAM_KEYRING_MENTION_RE='pam_gnome_keyring|pam_oo7|pam_tpm_keyring_authtok'
+
 # /etc/pam.d/ holds more than services, and a /etc/pam.d/* glob picks all of
 # it up like any other file: this tool's own .bak-<timestamp> copies sit right
 # next to the files they back up, and the package managers leave .pacnew
@@ -186,7 +207,7 @@ PAM_FPRINTD_AUTH_RE='^\s*-?auth\s+(\S+|\[[^]]*\])\s+pam_fprintd\.so'
 # module), and fprintd itself. Used as a whitelist by
 # pam_auth_is_fingerprint_only() - anything in an auth phase that is NOT on
 # this list counts as another way into the account.
-PAM_AUTH_PASSIVE_MODULE_RE='^pam_(fprintd|nologin|succeed_if|faillock|tally2?|deny|warn|cap|keyinit|env|localuser|debug|gnome_keyring|kwallet5?|tpm_keyring_authtok)\.so$'
+PAM_AUTH_PASSIVE_MODULE_RE='^pam_(fprintd|nologin|succeed_if|faillock|tally2?|deny|warn|cap|keyinit|env|localuser|debug|gnome_keyring|oo7|kwallet5?|tpm_keyring_authtok)\.so$'
 
 # The only /etc/pam.d/ files that can be @include'd without dragging an
 # auth-phase line in with them. Anything else included from an auth-carrying
@@ -1302,7 +1323,8 @@ tpm_primary_handle_dependents() {
 # --- is our insertion point actually safe? --------------------------------
 #
 # install.sh inserts `auth optional pam_tpm_keyring_authtok.so` immediately
-# above the auth-phase pam_gnome_keyring.so line. That module unseals the
+# above the first auth-phase keyring line (pam_gnome_keyring.so, or Fedora
+# 45's pam_oo7.so: PAM_KEYRING_AUTH_RE). That module unseals the
 # keyring password and calls pam_set_item(PAM_AUTHTOK) - unconditionally,
 # before anyone has authenticated (a failed fingerprint already triggers it;
 # see README's threat model section).
@@ -1350,7 +1372,7 @@ tpm_primary_handle_dependents() {
 #   group
 #   fprintd                       yes or no from the finger
 #   gnome_keyring kwallet         read the token to unlock a keyring or a
-#   kwallet5                      wallet, which is what it is for
+#   kwallet5 oo7                  wallet, which is what it is for
 #   tpm_keyring_authtok           this tool's own module
 #
 # None of them imports pam_get_authtok; pam_unix does (checked with nm on
@@ -1358,7 +1380,14 @@ tpm_primary_handle_dependents() {
 # pam_userdb and pam_exec take the token through the general pam_get_item. A
 # module that belongs here is added once someone has read what it does with
 # the token, never by default.
-PAM_AFTER_TOKEN_MODULE_RE='^pam_(permit|deny|nologin|succeed_if|localuser|shells|faildelay|faillock|echo|warn|env|keyinit|cap|group|fprintd|gnome_keyring|kwallet|kwallet5|tpm_keyring_authtok)\.so$'
+#
+# pam_oo7 was read in its 0.7.3 source (pam/src/lib.rs, the release Fedora 45
+# ships): pam_sm_authenticate gets the user, reads PAM_AUTHTOK with
+# pam_get_item, stores a copy with pam_set_data and returns PAM_SUCCESS - or
+# pam_get_user's error, or PAM_AUTHTOK_RECOVER_ERR when the store fails. It
+# compares the token with nothing, so it cannot tell a right one from a wrong
+# one, and it takes no arguments in that phase. JOURNAL.md, 2026-12-19.
+PAM_AFTER_TOKEN_MODULE_RE='^pam_(permit|deny|nologin|succeed_if|localuser|shells|faildelay|faillock|echo|warn|env|keyinit|cap|group|fprintd|gnome_keyring|oo7|kwallet|kwallet5|tpm_keyring_authtok)\.so$'
 
 # Why the last pam_auth_insertion_point_is_safe() said no, in words install.sh
 # prints next to the stack it did not wire.
@@ -1477,8 +1506,10 @@ _pam_file_is_harmless() {
   _pam_lines_are_harmless "$lines" "$path" "$depth"
 }
 
-# Prints the logical lines in $1 that follow its first auth-phase
-# pam_gnome_keyring.so line, and fails if there is no such line.
+# Prints the logical lines in $1 that follow its first auth-phase keyring line
+# (PAM_KEYRING_AUTH_RE), and fails if there is no such line. A second keyring
+# line - Fedora 45's pam_oo7.so under its pam_gnome_keyring.so - is one of the
+# lines printed, and gets checked like any other.
 _pam_lines_below_keyring() {
   local line seen=0
   while IFS= read -r line; do
@@ -1487,7 +1518,7 @@ _pam_lines_below_keyring() {
       continue
     fi
     case "$line" in
-      *pam_gnome_keyring*) [[ ! "$line" =~ $PAM_GNOME_KEYRING_AUTH_RE ]] || seen=1 ;;
+      *pam_gnome_keyring* | *pam_oo7*) [[ ! "$line" =~ $PAM_KEYRING_AUTH_RE ]] || seen=1 ;;
     esac
   done <<<"$1"
   [ "$seen" = 1 ]
@@ -1571,36 +1602,54 @@ _pam_includers_are_harmless() {
 }
 
 # Succeeds if install.sh's writer and this check agree on where our line
-# goes. The writer, `sed /PAM_GNOME_KEYRING_AUTH_RE/i`, inserts above every
-# *physical* line that matches; this check looks below the first *logical*
-# one. They are the same single line only if exactly one physical line
-# matches, it carries no comment, and it is not part of a continuation.
-# Otherwise our line could land above something no check looked at - `auth
-# optional#x pam_gnome_keyring.so` above a pam_unix.so, say, which libpam
+# goes. The writer (pam_tpm_line_insert) inserts above the first *physical*
+# line that matches PAM_KEYRING_AUTH_RE; this check looks below the first
+# *logical* one. They are the same line when every physical line that matches
+# is a whole logical line of its own - no comment on it, not part of a
+# continuation - and there are as many physical matches as logical ones: then
+# the two sets are the same lines, in the same order, and so are their first
+# members. Otherwise our line could land above something no check looked at -
+# `auth optional#x pam_gnome_keyring.so` above a pam_unix.so, say, which libpam
 # ignores and sed does not (review of PR #20). $2 is the file's logical lines.
+#
+# Until 2026-12-19 this asked for exactly one keyring line, and the writer put
+# our line above every one. Fedora 45's gdm stacks have two, pam_gnome_keyring
+# and pam_oo7, one under the other (GitHub issue #31). Our line goes above the
+# first now, once, and the second is checked as a line that runs after it.
 _pam_keyring_anchor_is_single() {
   local f="$1" lines="$2" n raw prev="" logical
-  n="$(grep -cE "$PAM_GNOME_KEYRING_AUTH_RE" "$f" 2>/dev/null || true)"
-  logical="$(grep -cE "$PAM_GNOME_KEYRING_AUTH_RE" <<<"$lines" || true)"
-  if [ "$n" != 1 ] || [ "$logical" != 1 ]; then
-    PAM_INSERTION_REFUSAL="it needs exactly one auth-phase pam_gnome_keyring.so line, and has ${n:-0}"
+  n="$(grep -cE "$PAM_KEYRING_AUTH_RE" "$f" 2>/dev/null || true)"
+  logical="$(grep -cE "$PAM_KEYRING_AUTH_RE" <<<"$lines" || true)"
+  if [ "${n:-0}" = 0 ] || [ "$n" != "$logical" ]; then
+    PAM_INSERTION_REFUSAL="its auth-phase keyring lines (pam_gnome_keyring.so, pam_oo7.so) are not all lines of their own: ${n:-0} as written, ${logical:-0} as libpam reads them"
     return 1
   fi
   while IFS= read -r raw || [ -n "$raw" ]; do
-    if [[ "$raw" =~ $PAM_GNOME_KEYRING_AUTH_RE ]]; then
+    if [[ "$raw" =~ $PAM_KEYRING_AUTH_RE ]]; then
       if [[ "$raw" == *"#"* || "$raw" =~ \\[[:space:]]*$ || "$prev" =~ \\[[:space:]]*$ ]]; then
-        PAM_INSERTION_REFUSAL="its pam_gnome_keyring.so line carries a comment or sits in a continued line"
+        PAM_INSERTION_REFUSAL="a keyring line in it carries a comment or sits in a continued line"
         return 1
       fi
-      return 0
     fi
     prev="$raw"
   done <"$f"
-  return 1
+  return 0
 }
 
-# Succeeds if it is safe to insert our module immediately above the
-# auth-phase pam_gnome_keyring.so line in $1: nothing that runs after that
+# Writes PAM_TPM_LINE into the file $1 in place, above its first physical line
+# matching PAM_KEYRING_AUTH_RE, and nowhere else. pam_auth_insertion_point_is_safe()
+# is what proves that line is the one it checked below. GNU sed's `0,/re/`
+# range ends at the first match even on line 1. Run with sudo, as every write
+# to a PAM file is; $2, when given, is the command to run it under ("" for none,
+# which the tests use).
+pam_tpm_line_insert() {
+  local f="$1" runner="${2-sudo}"
+  $runner sed -E -i "0,/${PAM_KEYRING_AUTH_RE}/{/${PAM_KEYRING_AUTH_RE}/i ${PAM_TPM_LINE}
+}" "$f"
+}
+
+# Succeeds if it is safe to insert our module immediately above the first
+# auth-phase keyring line in $1: nothing that runs after that
 # point, in this file or in any file that includes it, could authenticate
 # somebody with the PAM_AUTHTOK we are about to set. Sets
 # PAM_INSERTION_REFUSAL to the reason when it says no.
@@ -1642,7 +1691,7 @@ pam_auth_insertion_point_is_safe() {
   # Everything up to and including the keyring line runs before our module
   # does, so it cannot consume what we have not set yet.
   if ! below="$(_pam_lines_below_keyring "$lines")"; then
-    PAM_INSERTION_REFUSAL="it has no auth-phase pam_gnome_keyring.so line"
+    PAM_INSERTION_REFUSAL="it has no auth-phase keyring line (pam_gnome_keyring.so or pam_oo7.so)"
     return 1
   fi
   _pam_keyring_anchor_is_single "$f" "$lines" || return 1
@@ -1659,8 +1708,8 @@ PAM_TPM_LINE_DELETE_SED='/pam_tpm_keyring_authtok\.so/d'
 
 # --- a fingerprint stack with no keyring line at all ------------------------
 #
-# Everything above anchors on the auth-phase pam_gnome_keyring.so line a stack
-# already has. Fedora's /etc/pam.d/gdm-fingerprint has none, in any phase:
+# Everything above anchors on the auth-phase keyring line a stack already
+# has. Fedora's gdm-fingerprint has none, in any phase:
 # GDM's pam-redhat files leave the keyring out of the fingerprint stack, since
 # a finger never produces a password to unlock it with. So the candidate grep
 # in install.sh never matched it, the file was passed over without a word,
@@ -1701,15 +1750,105 @@ PAM_TPM_LINE_DELETE_SED='/pam_tpm_keyring_authtok\.so/d'
 # see _pam_phase_jumps() below.
 #
 # No password-phase line: gdm-fingerprint's password phase is a pam_deny.so.
-PAM_KEYRING_AUTH_LINE='auth    [default=ignore] pam_gnome_keyring.so'
-PAM_KEYRING_SESSION_LINE='session [default=ignore] pam_gnome_keyring.so auto_start'
+#
+# The keyring lines name one module: pam_gnome_keyring, or pam_oo7 on a
+# machine whose secrets oo7-daemon keeps (Fedora 45 on; GitHub issue #31).
+# pam_oo7 0.7.3 behaves the same in both places: its auth step returns
+# PAM_SUCCESS with a token or without one, so it needs [default=ignore] for
+# the same reason, and its session step, which hands the stored token to the
+# user's daemon (starting it with auto_start), needs the user's runtime
+# directory as well - Fedora 45's own gdm-password has
+# `-session optional pam_oo7.so auto_start` in that same place. Never both
+# modules: the token would go to a second daemon that keeps none of the
+# user's secrets, which is a place it did not need to go.
+# pam_keyring_module_pick() decides which; install.sh sets it with
+# pam_keyring_module_use() before it plans. The lines of either module are
+# this tool's to recognise and take out, whichever is set.
+PAM_KEYRING_ADD_MODULES=(gnome_keyring oo7)
+
+_pam_keyring_auth_line() { printf 'auth    [default=ignore] pam_%s.so' "$1"; }
+_pam_keyring_session_line() { printf 'session [default=ignore] pam_%s.so auto_start' "$1"; }
+
+# Sets the module the add path writes lines for: PAM_KEYRING_MODULE, and the
+# two lines in PAM_KEYRING_AUTH_LINE and PAM_KEYRING_SESSION_LINE. Fails, and
+# changes nothing, for a module that is not one of PAM_KEYRING_ADD_MODULES.
+pam_keyring_module_use() {
+  case "$1" in
+    gnome_keyring | oo7) ;;
+    *) return 1 ;;
+  esac
+  PAM_KEYRING_MODULE="$1"
+  PAM_KEYRING_AUTH_LINE="$(_pam_keyring_auth_line "$1")"
+  PAM_KEYRING_SESSION_LINE="$(_pam_keyring_session_line "$1")"
+}
+pam_keyring_module_use gnome_keyring
+
+# Prints which daemon owns org.freedesktop.secrets on this user's session bus
+# right now - gnome_keyring or oo7 - and fails when nobody does, when it is
+# something else, or when there is no session bus to ask. Asking for the
+# owner's process ID does not start anything: a name with no owner is an
+# error, not an activation. The daemon is told apart by its process name,
+# which any process of the same user could fake - and such a process could
+# read the keyring itself anyway.
+secret_service_daemon() {
+  local out pid comm
+  command -v busctl >/dev/null 2>&1 || return 1
+  out="$(busctl --user call org.freedesktop.DBus /org/freedesktop/DBus \
+    org.freedesktop.DBus GetConnectionUnixProcessID s org.freedesktop.secrets 2>/dev/null)" \
+    || return 1
+  pid="${out#u }"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  comm="$(cat "/proc/$pid/comm" 2>/dev/null)" || return 1
+  case "$comm" in
+    oo7-daemon) printf 'oo7\n' ;;
+    gnome-keyring-d*) printf 'gnome_keyring\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+# What the last pam_keyring_module_pick() chose, and why it said no.
+PAM_KEYRING_MODULE_PICK=""
+PAM_KEYRING_MODULE_REFUSAL=""
+
+# Sets PAM_KEYRING_MODULE_PICK to the keyring module the add path should name
+# on this machine, given the PAM module directory $1: the one of pam_gnome_keyring.so and pam_oo7.so
+# that is installed, or, with both installed, the one whose daemon keeps the
+# user's secrets right now (secret_service_daemon). Fails, with
+# PAM_KEYRING_MODULE_REFUSAL set, when neither is installed, or both are and
+# no running daemon says which: guessing would send the token to a daemon
+# that has no use for it, or unlock nothing.
+#
+# Both answers are variables, not output: called in a $(...), the function
+# would set the reason in a subshell, and the caller would print an empty one.
+pam_keyring_module_pick() {
+  local dir="$1" gk=false oo=false owner
+  PAM_KEYRING_MODULE_PICK=""
+  PAM_KEYRING_MODULE_REFUSAL=""
+  [ -n "$dir" ] && [ -f "$dir/pam_gnome_keyring.so" ] && gk=true
+  [ -n "$dir" ] && [ -f "$dir/pam_oo7.so" ] && oo=true
+  if [ "$gk" = true ] && [ "$oo" = false ]; then
+    PAM_KEYRING_MODULE_PICK=gnome_keyring
+  elif [ "$oo" = true ] && [ "$gk" = false ]; then
+    PAM_KEYRING_MODULE_PICK=oo7
+  elif [ "$gk" = false ]; then
+    PAM_KEYRING_MODULE_REFUSAL="it has no keyring line, and neither pam_gnome_keyring.so nor pam_oo7.so is installed to add one with (gnome-keyring-pam or pam_oo7 on Fedora)"
+    return 1
+  elif owner="$(secret_service_daemon)"; then
+    PAM_KEYRING_MODULE_PICK="$owner"
+  else
+    PAM_KEYRING_MODULE_REFUSAL="it has no keyring line, and both pam_gnome_keyring.so and pam_oo7.so are installed: run this from a terminal in your desktop session, where the running secrets daemon tells which of the two keeps your secrets"
+    return 1
+  fi
+}
 
 # The only service this is done for: the one GDM verifies a finger through.
 PAM_FINGERPRINT_SERVICE=gdm-fingerprint
 
 # Filters stdin to stdout. `add` writes the three lines in the places described
-# above, `remove` takes exactly those three lines out again, byte for byte and
-# nothing else. A line belongs to the auth phase if its type is auth or -auth,
+# above, naming the module $2 (default PAM_KEYRING_MODULE). `remove` takes
+# exactly those lines out again, byte for byte and nothing else - ours, and the
+# two keyring lines of every module in PAM_KEYRING_ADD_MODULES, whichever an
+# earlier run wrote. A line belongs to the auth phase if its type is auth or -auth,
 # to the session phase if it is session or -session, and to both if it is an
 # @include, which pulls in every phase. awk prints every line with a newline,
 # so `add` also ends a last line that had none.
@@ -1718,8 +1857,14 @@ PAM_FINGERPRINT_SERVICE=gdm-fingerprint
 # _pam_logical_lines). Physical lines, which is only right for a file with no
 # continuations - pam_keyring_lines_can_be_added() requires that.
 _pam_keyring_lines_rewrite() {
-  LC_ALL=C awk -v mode="$1" -v tpm="$PAM_TPM_LINE" -v auth="$PAM_KEYRING_AUTH_LINE" \
-    -v session="$PAM_KEYRING_SESSION_LINE" '
+  local module="${2:-$PAM_KEYRING_MODULE}"
+  LC_ALL=C awk -v mode="$1" -v tpm="$PAM_TPM_LINE" \
+    -v auth="$(_pam_keyring_auth_line "$module")" \
+    -v session="$(_pam_keyring_session_line "$module")" \
+    -v auth_gk="$(_pam_keyring_auth_line gnome_keyring)" \
+    -v session_gk="$(_pam_keyring_session_line gnome_keyring)" \
+    -v auth_oo7="$(_pam_keyring_auth_line oo7)" \
+    -v session_oo7="$(_pam_keyring_session_line oo7)" '
     # splits l, comment cut, into the global w; returns the word count
     function words(l) {
       sub(/#.*/, "", l)
@@ -1748,7 +1893,8 @@ _pam_keyring_lines_rewrite() {
     }
 
     mode == "remove" {
-      if ($0 != tpm && $0 != auth && $0 != session) print
+      if ($0 != tpm && $0 != auth_gk && $0 != session_gk \
+        && $0 != auth_oo7 && $0 != session_oo7) print
       next
     }
 
@@ -1772,12 +1918,16 @@ _pam_keyring_lines_rewrite() {
 }
 
 pam_keyring_lines_add() {
-  _pam_keyring_lines_rewrite add
+  _pam_keyring_lines_rewrite add "${1:-}"
 }
 
 pam_keyring_lines_remove() {
   _pam_keyring_lines_rewrite remove
 }
+
+# One filter per module, for the provenance check, which takes filter names.
+_pam_keyring_lines_add_gnome_keyring() { pam_keyring_lines_add gnome_keyring; }
+_pam_keyring_lines_add_oo7() { pam_keyring_lines_add oo7; }
 
 # Prints what pam_keyring_lines_add() would do to $1, the way install.sh's
 # plan shows it: every added line marked +, the lines around it for context,
@@ -1922,13 +2072,14 @@ _pam_keyring_lines_out_of_reach() {
   _pam_jumps_stop_short_of "$lines" auth \
     '^[[:space:]]*-?auth[[:space:]].*pam_tpm_keyring_authtok\.so' "$path" || return 1
   _pam_jumps_stop_short_of "$lines" session \
-    '^[[:space:]]*-?session[[:space:]].*pam_gnome_keyring\.so' "$path"
+    '^[[:space:]]*-?session[[:space:]].*pam_(gnome_keyring|oo7)\.so' "$path"
 }
 
 # Succeeds if install.sh may add the keyring lines to the service file $1:
 #
-# - it has no auth-phase keyring line, and names neither pam_gnome_keyring nor
-#   this tool's module anywhere else, comments included. A file with a
+# - it has no auth-phase keyring line, and names no keyring module
+#   (pam_gnome_keyring, pam_oo7) nor this tool's module anywhere else,
+#   comments included. A file with a
 #   keyring line in some other phase is somebody's own arrangement, and adding
 #   a second one is not this tool's call;
 # - it has no continuations, so the filter's physical lines are libpam's
@@ -1952,16 +2103,16 @@ pam_keyring_lines_can_be_added() {
     PAM_INSERTION_REFUSAL="it cannot be read"
     return 1
   fi
-  if grep -qE "$PAM_GNOME_KEYRING_AUTH_RE" "$f"; then
-    PAM_INSERTION_REFUSAL="it has an auth-phase pam_gnome_keyring.so line of its own"
+  if grep -qE "$PAM_KEYRING_AUTH_RE" "$f"; then
+    PAM_INSERTION_REFUSAL="it has an auth-phase keyring line of its own"
     return 1
   fi
   if grep -q pam_tpm_keyring_authtok "$f"; then
     PAM_INSERTION_REFUSAL="this tool's line is in it, but no auth-phase keyring line - edited by hand since it was wired?"
     return 1
   fi
-  if grep -q pam_gnome_keyring "$f"; then
-    PAM_INSERTION_REFUSAL="it names pam_gnome_keyring.so, but in no auth line - an arrangement of its own"
+  if grep -qE 'pam_gnome_keyring|pam_oo7' "$f"; then
+    PAM_INSERTION_REFUSAL="it names $(grep -oE 'pam_(gnome_keyring|oo7)' "$f" | head -n 1).so, but in no auth line - an arrangement of its own"
     return 1
   fi
   if ! pam_config_has_no_line_continuations "$f"; then
@@ -2010,17 +2161,34 @@ pam_keyring_lines_can_be_added() {
 # pam_keyring_exact_original() says they are this tool's. This is for checking
 # install.sh's own draft before it is written, and for finding the files the
 # add-path checks apply to.
+#
+# Either module's lines count (PAM_KEYRING_ADD_MODULES), whichever the run
+# that wrote them picked; pam_keyring_lines_module() prints which.
 pam_keyring_lines_are_ours() {
-  local f="$1" l
+  pam_keyring_lines_module "$1" >/dev/null
+}
+
+# Prints the keyring module whose lines give $1 the shape
+# pam_keyring_lines_are_ours() asks for, and fails when neither module's do.
+pam_keyring_lines_module() {
+  local f="$1" l m ok
   [ -f "$f" ] || return 1
-  for l in "$PAM_TPM_LINE" "$PAM_KEYRING_AUTH_LINE" "$PAM_KEYRING_SESSION_LINE"; do
-    [ "$(grep -cxF -- "$l" "$f" 2>/dev/null || true)" = 1 ] || return 1
-  done
   # `< <(...)`, not a pipe into grep -q: see _pam_logical_lines().
-  if grep -qE 'pam_gnome_keyring|pam_tpm_keyring_authtok' < <(pam_keyring_lines_remove <"$f"); then
+  if grep -qE "$PAM_KEYRING_MENTION_RE" < <(pam_keyring_lines_remove <"$f"); then
     return 1
   fi
-  pam_keyring_lines_remove <"$f" | pam_keyring_lines_add | cmp -s - "$f"
+  for m in "${PAM_KEYRING_ADD_MODULES[@]}"; do
+    ok=true
+    for l in "$PAM_TPM_LINE" "$(_pam_keyring_auth_line "$m")" "$(_pam_keyring_session_line "$m")"; do
+      [ "$(grep -cxF -- "$l" "$f" 2>/dev/null || true)" = 1 ] || ok=false
+    done
+    [ "$ok" = true ] || continue
+    if pam_keyring_lines_remove <"$f" | pam_keyring_lines_add "$m" | cmp -s - "$f"; then
+      printf '%s\n' "$m"
+      return 0
+    fi
+  done
+  return 1
 }
 
 # Prints the newest .bak-<timestamp> copy of $1 that names neither the keyring
@@ -2037,12 +2205,15 @@ pam_keyring_lines_are_ours() {
 # Restoring the copy is exact even for a file the filter could not give back
 # byte for byte - one whose last line had no newline - and a stale copy can
 # never pass, for the same reason as in pam_fprintd_exact_original().
+#
+# Either module's lines count, the way pam_keyring_lines_are_ours() counts them.
 pam_keyring_exact_original() {
-  _pam_exact_original "$1" _pam_keyring_backup_is_keyringless pam_keyring_lines_add
+  _pam_exact_original "$1" _pam_keyring_backup_is_keyringless \
+    _pam_keyring_lines_add_gnome_keyring _pam_keyring_lines_add_oo7
 }
 
 _pam_keyring_backup_is_keyringless() {
-  ! grep -qE 'pam_gnome_keyring|pam_tpm_keyring_authtok' "$1"
+  ! grep -qE "$PAM_KEYRING_MENTION_RE" "$1"
 }
 
 # Succeeds if a stack that already carries this tool's line may keep it:
@@ -2079,12 +2250,55 @@ pam_stacks_outside() {
       if [[ "$f" =~ $PAM_NON_SERVICE_RE ]]; then continue; fi
       [ "$(pam_config_file "${f##*/}" "$path")" = "$f" ] || continue
       if [ "${f##*/}" = "$PAM_FINGERPRINT_SERVICE" ] \
-        || grep -qE "$PAM_GNOME_KEYRING_AUTH_RE" "$f"; then
+        || grep -qE "$PAM_KEYRING_AUTH_RE" "$f"; then
         printf '%s\n' "$f"
       fi
     done
   done
   return 0
+}
+
+# --- gdm-fingerprint copied in from the vendor directory --------------------
+#
+# Fedora 45's gdm (51.2) ships all of its PAM files in /usr/lib/pam.d and none
+# in /etc/pam.d. The upgrade from 44 renamed the ones earlier runs had edited
+# to .rpmsave, libpam went back to the vendor files, and this tool's module
+# stopped running at all (GitHub issue #31). install.sh edits /etc/pam.d only,
+# so for gdm-fingerprint - the stack this tool exists for - it offers to create
+# /etc/pam.d/gdm-fingerprint as a copy of the vendor file with the three lines
+# added, as it offers a copy of polkit-1 (2026-10-21). The copy replaces the
+# vendor file for good: gdm's updates to that file stop reaching the machine,
+# and the question says so. The repo owner's call, 2026-12-19.
+
+# Basename of the marker install.sh writes in $DATA_DIR once it has created
+# the copy. With it, uninstall.sh may delete the copy - only while the copy is
+# still the vendor file plus the three lines, byte for byte - and install.sh
+# can tell that gdm has updated the vendor file since. The same rule
+# PAM_POLKIT_FPRINTD_MARKER follows.
+PAM_FINGERPRINT_COPY_MARKER="gdm-fingerprint-copy"
+
+# Prints the file libpam reads gdm-fingerprint from when the directory $1
+# (default /etc/pam.d) has none, looked up on $2 (default PAM_CONFIG_PATH):
+# the vendor file a copy would be made of. Fails when $1 has one - a broken
+# link or anything else by that name included - or when libpam reads none.
+pam_fingerprint_vendor_stack() {
+  local editable="${1:-/etc/pam.d}" path="${2:-$PAM_CONFIG_PATH}" f
+  [ ! -e "$editable/$PAM_FINGERPRINT_SERVICE" ] || return 1
+  [ ! -L "$editable/$PAM_FINGERPRINT_SERVICE" ] || return 1
+  f="$(pam_config_file "$PAM_FINGERPRINT_SERVICE" "$path")" || return 1
+  [ "${f%/*}" != "$editable" ] || return 1
+  printf '%s\n' "$f"
+}
+
+# Succeeds if the file $1 is the vendor file $2 plus the three lines
+# pam_keyring_lines_add() writes, and nothing else: what install.sh created,
+# untouched since, and with a vendor file gdm has not changed since. `awk 1`
+# ends a last line that had no newline, as the filter does.
+pam_fingerprint_copy_is_pristine() {
+  local copy="$1" vendor="$2"
+  [ -f "$copy" ] && [ -f "$vendor" ] || return 1
+  pam_keyring_lines_are_ours "$copy" || return 1
+  pam_keyring_lines_remove <"$copy" | cmp -s - <(awk 1 "$vendor")
 }
 
 # --- writing a PAM file -----------------------------------------------------

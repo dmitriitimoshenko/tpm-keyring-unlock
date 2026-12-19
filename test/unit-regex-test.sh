@@ -1383,7 +1383,7 @@ check "an include found nowhere is refused, not guessed at" \
   "no: it has no keyring line, and what its auth phase includes could not be followed"
 check "a file with an auth-phase keyring line of its own is not for this path" \
   "$(yes_no pam_keyring_lines_can_be_added "$F44/gdm-password" "$F44")" \
-  "no: it has an auth-phase pam_gnome_keyring.so line of its own"
+  "no: it has an auth-phase keyring line of its own"
 
 # A backslash with blanks after it continues the line for libpam (1.5.2 and
 # 1.7.2) and for _pam_logical_lines(); the precondition only knew a backslash
@@ -1471,7 +1471,7 @@ printf '%s\n' 'auth required pam_fprintd.so' "$PAM_TPM_LINE" \
   'auth sufficient pam_unix.so try_first_pass' >"$PROV/keyring-gone"
 check "our line with its keyring line gone: the re-check refuses it" \
   "$(yes_no pam_wired_stack_is_safe "$PROV/keyring-gone" "$PROV")" \
-  "no: it has no auth-phase pam_gnome_keyring.so line"
+  "no: it has no auth-phase keyring line (pam_gnome_keyring.so or pam_oo7.so)"
 # And a file the keyring lines were added to is held, on every run, to the
 # jump check they were added under: an include can change.
 REWIRED="$WORKDIR/rewired"
@@ -1601,6 +1601,154 @@ for _ in $(seq 1 200); do
 done
 check "pam_keyring_lines_are_ours: 200 identical verdicts under pipefail" \
   "$(printf '%s' "$verdicts" | tr -d 'y' | wc -c)" "0"
+
+# --- Fedora 45: gdm in /usr/lib/pam.d, oo7 in place of gnome-keyring ------
+# GitHub issue #31. The fixtures are the stock files of gdm-51.2-1.fc45 (every
+# gdm stack in usr-lib/, as Fedora 45 ships them) and authselect-1.8.0's local
+# profile with with-fingerprint and with-silent-lastlog (etc/), taken from a
+# fedora:45 container with pam_oo7-0.7.3-4.fc45. The expected gdm-fingerprint
+# is checked in, read by eye.
+F45="$FIXTURES/fedora45"
+F45_PATH="$F45/etc:$F45/usr-lib"
+
+check "Fedora 45 gdm-password: both keyring lines are anchors" \
+  "$(grep -cE "$PAM_KEYRING_AUTH_RE" "$F45/usr-lib/gdm-password")" "2"
+check "...and its session lines are not" \
+  "$(grep -E "$PAM_KEYRING_AUTH_RE" "$F45/usr-lib/gdm-password" | grep -c session || true)" "0"
+for f in gdm-password gdm-autologin gdm-switchable-auth; do
+  check "Fedora 45 $f passes the insertion check, pam_oo7 below the anchor" \
+    "$(verdict "$F45/usr-lib/$f" "$F45_PATH")" "safe"
+done
+
+# One line, above the first keyring line, never above the second: the writer
+# and the check have to mean the same line.
+F45_GP="$WORKDIR/f45-gdm-password"
+cp "$F45/usr-lib/gdm-password" "$F45_GP"
+pam_tpm_line_insert "$F45_GP" ""
+check "the writer adds exactly one line to a stack with two keyring lines" \
+  "$(grep -cxF "$PAM_TPM_LINE" "$F45_GP")" "1"
+check "...directly above pam_gnome_keyring.so, the first of them" \
+  "$(grep -A1 -xF "$PAM_TPM_LINE" "$F45_GP" | tail -n 1 | tr -s ' ')" \
+  "-auth optional pam_gnome_keyring.so"
+check "...and nothing else changes" \
+  "$(diff "$F45/usr-lib/gdm-password" "$F45_GP" | grep -c '^[<>]')" "1"
+check "the wired stack passes the re-check where it sits" \
+  "$(yes_no pam_wired_stack_is_safe "$F45_GP" "$F45_PATH")" "yes"
+printf '%s\n' '#%PAM-1.0' 'auth required pam_permit.so' 'auth optional pam_oo7.so' >"$WORKDIR/oo7-only"
+check "a stack with pam_oo7.so as its only keyring line: safe" \
+  "$(verdict "$WORKDIR/oo7-only" "$WORKDIR")" "safe"
+pam_tpm_line_insert "$WORKDIR/oo7-only" ""
+check "...and our line goes right above it" \
+  "$(sed -n 3p "$WORKDIR/oo7-only")" "$PAM_TPM_LINE"
+# A second keyring line the writer would read differently from libpam is as
+# much a refusal as a first one.
+printf '%s\n' '#%PAM-1.0' 'auth optional pam_gnome_keyring.so' \
+  'auth optional pam_oo7.so # unlock' >"$WORKDIR/commented-second"
+check "a comment on the second keyring line: refused" \
+  "$(verdict "$WORKDIR/commented-second" "$WORKDIR")" "refused"
+printf '%s\n' '#%PAM-1.0' 'auth optional pam_gnome_keyring.so' \
+  'auth sufficient pam_unix.so try_first_pass' 'auth optional pam_oo7.so' >"$WORKDIR/unix-between"
+check "pam_unix.so between the two keyring lines: refused" \
+  "$(verdict "$WORKDIR/unix-between" "$WORKDIR")" "refused"
+
+# gdm-fingerprint: no keyring line, and only in the vendor directory.
+check "the vendor gdm-fingerprint is what a copy would be made of" \
+  "$(pam_fingerprint_vendor_stack "$F45/etc" "$F45_PATH" || echo none)" \
+  "$F45/usr-lib/gdm-fingerprint"
+F45_EDIT="$WORKDIR/f45-etc"
+mkdir -p "$F45_EDIT"
+cp "$F45/usr-lib/gdm-fingerprint" "$F45_EDIT/"
+check "...but not once /etc/pam.d has one of its own" \
+  "$(pam_fingerprint_vendor_stack "$F45_EDIT" "$F45_EDIT:$F45/usr-lib" || echo none)" "none"
+rm -f "$F45_EDIT/gdm-fingerprint"
+ln -s /nonexistent "$F45_EDIT/gdm-fingerprint"
+check "...nor when a broken link stands there" \
+  "$(pam_fingerprint_vendor_stack "$F45_EDIT" "$F45_EDIT:$F45/usr-lib" || echo none)" "none"
+rm -f "$F45_EDIT/gdm-fingerprint"
+
+pam_keyring_module_use oo7
+check "pam_oo7's keyring lines" "$PAM_KEYRING_AUTH_LINE|$PAM_KEYRING_SESSION_LINE" \
+  "auth    [default=ignore] pam_oo7.so|session [default=ignore] pam_oo7.so auto_start"
+check "the keyring lines may be added to Fedora 45's gdm-fingerprint" \
+  "$(yes_no pam_keyring_lines_can_be_added "$F45/usr-lib/gdm-fingerprint" "$F45_PATH")" "yes"
+F45_FP="$WORKDIR/f45-gdm-fingerprint"
+pam_keyring_lines_add <"$F45/usr-lib/gdm-fingerprint" >"$F45_FP"
+if cmp -s "$F45_FP" "$EXPECTED/fedora45-gdm-fingerprint"; then got=as-expected; else got=differs; fi
+check "pam_oo7's lines land where Fedora 45's gdm-password has its own" "$got" "as-expected"
+pam_keyring_module_use gnome_keyring
+check "the oo7 file is install.sh's, whichever module is set now" "$(is_ours "$F45_FP")" "yes"
+check "...and says which module" "$(pam_keyring_lines_module "$F45_FP" || echo none)" "oo7"
+if pam_keyring_lines_remove <"$F45_FP" | cmp -s - "$F45/usr-lib/gdm-fingerprint"; then got=identical; else got=differs; fi
+check "...and taking the lines out gives the vendor file back byte for byte" "$got" "identical"
+check "the copy is the vendor file plus our lines" \
+  "$(yes_no pam_fingerprint_copy_is_pristine "$F45_FP" "$F45/usr-lib/gdm-fingerprint")" "yes"
+printf '# gdm update\n' | cat - "$F45/usr-lib/gdm-fingerprint" >"$WORKDIR/f45-vendor-updated"
+if pam_fingerprint_copy_is_pristine "$F45_FP" "$WORKDIR/f45-vendor-updated"; then got=yes; else got=no; fi
+check "...and is not, once gdm has updated the vendor file" "$got" "no"
+check "a stack with both modules' lines is nobody's shape" \
+  "$( { cat "$F45_FP"; echo 'session [default=ignore] pam_gnome_keyring.so auto_start'; } >"$WORKDIR/both" ; is_ours "$WORKDIR/both")" "no"
+
+# Provenance works for either module's lines: the keyring-free pre-install
+# copy is found whichever module the file names.
+F45_TREE="$WORKDIR/f45-tree"
+mkdir -p "$F45_TREE"
+cp "$F45/usr-lib/gdm-fingerprint" "$F45_TREE/gdm-fingerprint.bak-20261219000000"
+cp "$F45_FP" "$F45_TREE/gdm-fingerprint"
+check "the pre-install copy proves pam_oo7's lines are this tool's" \
+  "$(pam_keyring_exact_original "$F45_TREE/gdm-fingerprint" || echo none)" \
+  "$F45_TREE/gdm-fingerprint.bak-20261219000000"
+
+# A gdm-fingerprint that names pam_oo7 in another phase only is somebody's
+# arrangement, as one naming pam_gnome_keyring is.
+printf '%s\n' 'auth substack gdm-fingerprint-auth-substack' \
+  'session optional pam_oo7.so auto_start' >"$F45_TREE/gdm-fingerprint"
+check "a pam_oo7 line in another phase only: left alone" \
+  "$(yes_no pam_keyring_lines_can_be_added "$F45_TREE/gdm-fingerprint" "$F45_TREE:$F45_PATH")" \
+  "no: it names pam_oo7.so, but in no auth line - an arrangement of its own"
+
+# Which module the lines name, from what is installed and what runs.
+KMOD="$WORKDIR/security"
+mkdir -p "$KMOD"
+pick() {
+  if pam_keyring_module_pick "$KMOD"; then
+    echo "$PAM_KEYRING_MODULE_PICK"
+  else
+    echo "no: $PAM_KEYRING_MODULE_REFUSAL"
+  fi
+}
+# install.sh prints the reason itself, so it has to reach the caller's shell.
+# The function printed its answer at first, was called in a $(...), and the
+# reason stayed behind in the subshell.
+check "a refusal prints nothing" "$(pam_keyring_module_pick "$KMOD" || true)" ""
+pam_keyring_module_pick "$KMOD" || true
+check "...and leaves its reason with the caller" \
+  "$([ -n "$PAM_KEYRING_MODULE_REFUSAL" ] && echo set || echo empty)" "set"
+check "install.sh never calls it in a subshell" \
+  "$(grep -c '\$(pam_keyring_module_pick' "$REPO_DIR/install.sh" || true)" "0"
+case "$(pick)" in "no: "*neither*) got=refused ;; *) got="$(pick)" ;; esac
+check "no keyring module installed: nothing to add lines with" "$got" "refused"
+: >"$KMOD/pam_gnome_keyring.so"
+check "pam_gnome_keyring.so alone" "$(pick)" "gnome_keyring"
+rm -f "$KMOD/pam_gnome_keyring.so"
+: >"$KMOD/pam_oo7.so"
+check "pam_oo7.so alone" "$(pick)" "oo7"
+: >"$KMOD/pam_gnome_keyring.so"
+secret_service_daemon() { printf 'oo7\n'; }
+check "both installed: the running secrets daemon decides" "$(pick)" "oo7"
+secret_service_daemon() { printf 'gnome_keyring\n'; }
+check "...either way" "$(pick)" "gnome_keyring"
+secret_service_daemon() { return 1; }
+case "$(pick)" in "no: "*both*) got=refused ;; *) got="$(pick)" ;; esac
+check "...and with none running, no guess" "$got" "refused"
+unset -f secret_service_daemon
+# shellcheck source=../bin/lib.sh
+source "$REPO_DIR/bin/lib.sh"
+
+# The stacks that are left in /usr/lib/pam.d are listed, gdm-fingerprint
+# among them, for install.sh to deal with.
+check "Fedora 45's vendor stacks install.sh has something to do in" \
+  "$(pam_stacks_outside "$F45/etc" "$F45_PATH" | sed 's|.*/||' | tr '\n' ' ')" \
+  "gdm-autologin gdm-fingerprint gdm-password gdm-switchable-auth "
 
 echo
 if [ "$fail" -eq 0 ]; then

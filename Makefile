@@ -34,7 +34,7 @@ MODULE      := pam/pam_tpm_keyring_authtok.so
 
 INSTALL     ?= install
 
-.PHONY: all test test-regex test-led test-upgrade test-runtime test-packaging test-vm test-vm-selinux build install uninstall clean
+.PHONY: all test test-regex test-led test-upgrade test-runtime test-packaging test-vm test-vm-selinux test-vm-fedora45 build install uninstall clean
 
 # MUST stay the first rule in this file. `make` with no target is what every
 # packaging recipe runs (rpm's %make_build, dh_auto_build), and before this
@@ -75,6 +75,13 @@ test-vm:
 # Opt-in like test-vm, and not in CI: it fetches a ~580 MB image.
 test-vm-selinux:
 	./test/vm/run-selinux-test.sh
+
+# Fedora 45 (GitHub issue #31): gdm's stacks in /usr/lib/pam.d only, oo7 in
+# place of gnome-keyring. The release the issue was filed against on such a
+# machine, then install.sh's copy of gdm-fingerprint, through to oo7-daemon
+# unlocking the keyring. Opt-in, not in CI: a ~600 MB image.
+test-vm-fedora45:
+	./test/vm/run-fedora45-test.sh
 
 # Just the PAM module runtime-behavior test (pamtester + fake helper).
 test-runtime:

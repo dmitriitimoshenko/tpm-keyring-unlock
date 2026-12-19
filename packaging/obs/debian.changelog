@@ -1,3 +1,19 @@
+tpm-keyring-unlock (1.8.0-1) unstable; urgency=medium
+
+  * Release 1.8.0. See JOURNAL.md for the full history.
+  * Fedora 45: oo7 instead of gnome-keyring. pam_oo7 reads PAM_AUTHTOK
+    the way pam_gnome_keyring does, so the helper works with it as it is.
+    It is now vetted to run after the helper, and the helper goes above
+    the first keyring line, as Fedora's stacks carry both.
+  * Fedora 45's gdm ships its PAM files in /usr/lib/pam.d only, and an
+    upgrade from 44 left the ones this tool had edited as .rpmsave. The
+    configure step now offers /etc/pam.d/gdm-fingerprint as a copy of the
+    vendor file with the helper and the pam_oo7 lines added, and asks
+    first. Run tpm-keyring-unlock-configure --upgrade after the upgrade.
+    uninstall deletes the copy again while it is unchanged.
+
+ -- Dmitrii <dmitrii.timoshenko16@gmail.com>  Sat, 19 Dec 2026 16:33:23 +0100
+
 tpm-keyring-unlock (1.7.1-1) unstable; urgency=medium
 
   * Release 1.7.1. See JOURNAL.md for the full history.

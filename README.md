@@ -21,7 +21,8 @@ You also need fingerprint login already working, and all of the following.
 - TPM 2.0 with `/dev/tpmrm0`. The unseal at login always goes through it,
   the kernel's own resource manager, and never through `tpm2-abrmd`.
 - Secure Boot enabled. PCR7 is meaningless as a lock otherwise.
-- systemd, and `gnome-keyring` as your actual secrets backend
+- systemd, and `gnome-keyring` as your actual secrets backend, or `oo7`, which
+  replaced it in Fedora 45
 - `tpm2-tools`, a C compiler, and PAM headers. The installer offers to fetch
   these on apt, dnf, pacman and zypper.
 
@@ -272,17 +273,76 @@ Ubuntu, Debian, Fedora and Arch all pass. A stack wired by an earlier run is
 checked again on every run, and the helper is taken back out of it if it no
 longer passes, or if its keyring line has gone.
 
-The installer edits `/etc/pam.d` only. A keyring stack, or `gdm-fingerprint`,
-that libpam reads from the distribution's own `/usr/lib/pam.d` is listed with
-the reason rather than edited. To have it wired, copy it over and re-run:
+The installer edits `/etc/pam.d` only. A keyring stack that libpam reads from
+the distribution's own `/usr/lib/pam.d` is listed with the reason rather than
+edited. To have it wired, copy it over and re-run, for example:
 
 ```bash
-sudo cp /usr/lib/pam.d/gdm-fingerprint /etc/pam.d/gdm-fingerprint
+sudo cp /usr/lib/pam.d/gdm-password /etc/pam.d/gdm-password
 ```
 
 The copy then replaces the vendor file for good, and updates to the vendor
 file stop reaching you until you delete it. That trade is why the installer
 leaves the step to you.
+
+`gdm-fingerprint` is the exception, because it is the stack this tool exists
+for. When it is only in `/usr/lib/pam.d`, the installer offers to create
+`/etc/pam.d/gdm-fingerprint` as a copy with the three lines added, and asks
+first (`Create the copy? [Y/n]`). The same trade applies. A later run says
+so when gdm has updated the vendor file since. `uninstall.sh` deletes the
+copy while it is still the vendor file plus those lines, byte for byte.
+Otherwise it takes out only the lines and keeps the copy.
+
+### Fedora 45: oo7 instead of gnome-keyring
+
+Fedora 45 replaced `gnome-keyring` with `oo7`. The PAM module is `pam_oo7`
+and the daemon is `oo7-daemon`. They obsolete `gnome-keyring` and
+`gnome-keyring-pam` older than 51, so an upgrade from 44 swaps them out.
+`pam_oo7` takes the password the same way: it reads
+`PAM_AUTHTOK` in the auth phase and hands it to the user's `oo7-daemon` when
+the session opens. So the module above works with it unchanged.
+
+Two other things changed in the same release:
+
+- gdm 51 ships every PAM file in `/usr/lib/pam.d` and none in `/etc/pam.d`. An
+  upgrade from 44 renames the files an earlier run of this tool edited to
+  `.rpmsave`. libpam then reads the vendor files, and the helper stops
+  running. Re-run `install.sh` (or `tpm-keyring-unlock-configure --upgrade`)
+  after the upgrade. It offers the copy of `gdm-fingerprint` described above.
+- Fedora's own stacks carry both modules, `pam_gnome_keyring.so` and then
+  `pam_oo7.so`. The helper goes above the first, and the second is checked
+  like any other line that runs after it.
+
+The lines added to `gdm-fingerprint` name the module of the daemon that keeps
+your secrets: `pam_oo7.so` when only `pam_oo7` is installed. With both
+installed, the installer asks the session bus which daemon owns
+`org.freedesktop.secrets` right now. It never adds both, so the password does
+not go to a daemon that has no use for it:
+
+```
+auth        include       postlogin
+auth    optional        pam_tpm_keyring_authtok.so       <- added by this tool
+auth    [default=ignore] pam_oo7.so                       <- added by this tool
+...
+session     include       fingerprint-auth
+session [default=ignore] pam_oo7.so auto_start            <- added by this tool
+session     include       postlogin
+```
+
+**GNOME 51 and the first login.** GNOME Shell 51 offers the fingerprint only
+to unlock a session that is already running. At the login screen it asks for
+the password (`authServicesLegacy.js` returns early unless it is
+re-authenticating). The password unlocks the keyring by itself, so on a stock
+GNOME 51 the prompt this tool removes does not come up. It still matters if
+your shell is patched to offer the fingerprint at login, as Fedora bug
+[2549082](https://bugzilla.redhat.com/show_bug.cgi?id=2549082) describes, and
+for other display managers.
+
+`oo7` also has a way of its own to unlock without a typed password: a
+systemd credential named `oo7.keyring-encryption-password` (see `oo7-daemon`'s
+README). The daemon reads it whenever it starts, whatever started your
+session, `ssh` included. This tool unlocks only through the PAM stacks it
+wires.
 
 ## The fingerprint reader dropping out mid-prompt
 
@@ -598,6 +658,10 @@ never changed by this tool, so there is nothing to restore there.
   moved. Re-run `bin/seal.sh`.
 - **Broke after `pam-auth-update --enable fprintd`.** See "Fingerprint for
   sudo" above, then re-run `install.sh`.
+- **Stopped working after upgrading to Fedora 45.** gdm moved its PAM files
+  to `/usr/lib/pam.d`, and the ones this tool had edited became `.rpmsave`.
+  Re-run `install.sh` and let it create the copy of `gdm-fingerprint`. See
+  [Fedora 45](#fedora-45-oo7-instead-of-gnome-keyring).
 - **Fedora, or anything with SELinux enforcing.** Under GDM the helper's own
   messages go to the journal as `gdm-session-worker`:
   `journalctl -b -t gdm-session-worker | grep tpm-keyring-unseal`. If one
@@ -626,9 +690,16 @@ a stand-in for the fingerprint reader. A Fedora 44 laptop was made to work by
 hand with the same two changes before the installer made them (GitHub issue
 #23).
 
+Fedora 45 is covered by `make test-vm-fedora45`, the same way. It uses gdm
+51.2's stacks in `/usr/lib/pam.d` and the real `pam_oo7` and `oo7-daemon`. It
+checks that the copy of `gdm-fingerprint` ends with `oo7-daemon` unlocking the
+login keyring, from the TPM all the way through. It also runs release 1.7.1
+there first, to show that it leaves every PAM file as it was (GitHub issue
+#31).
+
 Should work, in the sense that the logic handles it but it has not been run
-there: any GNOME distro using `gnome-keyring` such as Debian or
-Pop!_OS; other display managers, provided `gnome-keyring` really backs your
+there: any GNOME distro using `gnome-keyring` or `oo7` such as Debian or
+Pop!_OS; other display managers, provided one of the two really backs your
 secrets, since detection matches by file content rather than filename; apt,
 dnf, pacman and zypper; x86_64 and aarch64. Arch has no `sg`, so you log out
 and back in once during install.

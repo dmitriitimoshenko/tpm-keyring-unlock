@@ -451,7 +451,7 @@ RESEAL=false
 # its re-check never ran and our line stayed ahead of whatever came after it,
 # unvetted (review of PR #24). Now it is re-checked like the rest, and the
 # check, which has no keyring line to anchor on, plans our line's removal.
-mapfile -t candidates < <(grep -lE "$PAM_GNOME_KEYRING_AUTH_RE|pam_tpm_keyring_authtok\.so" \
+mapfile -t candidates < <(grep -lE "$PAM_KEYRING_AUTH_RE|pam_tpm_keyring_authtok\.so" \
   /etc/pam.d/* 2>/dev/null | grep -vE "$PAM_NON_SERVICE_RE")
 targets=()
 # Stacks the insertion check refuses. Our module sets PAM_AUTHTOK from the TPM
@@ -506,21 +506,76 @@ done
 # pam_keyring_lines_can_be_added().
 keyring_add_targets=()
 FINGERPRINT_STACK="/etc/pam.d/$PAM_FINGERPRINT_SERVICE"
-if [ -f "$FINGERPRINT_STACK" ] && ! grep -qE "$PAM_GNOME_KEYRING_AUTH_RE" "$FINGERPRINT_STACK" \
+# Where the add path reads the stack from: FINGERPRINT_STACK itself, or the
+# vendor file a copy of it would be made of (below). Empty when neither
+# qualifies.
+FINGERPRINT_ADD_SOURCE=""
+# Set when the plan creates FINGERPRINT_STACK as a copy of this vendor file.
+FINGERPRINT_COPY_FROM=""
+# The keyring module the added lines name (bin/lib.sh, pam_keyring_module_pick).
+PLANNED_KEYRING_MODULE=""
+KEYRING_MODULE_DIR="$(find_pam_module_dir || true)"
+if [ -f "$FINGERPRINT_STACK" ] && ! grep -qE "$PAM_KEYRING_AUTH_RE" "$FINGERPRINT_STACK" \
   && ! grep -q pam_tpm_keyring_authtok.so "$FINGERPRINT_STACK"; then
-  # The lines name pam_gnome_keyring.so, so it has to be there to name: a
-  # missing module locks nobody out behind a control that cannot vote, but it
-  # is an error logged at every fingerprint login, for a keyring nothing can
-  # unlock anyway.
-  KEYRING_MODULE_DIR="$(find_pam_module_dir || true)"
-  if [ -z "$KEYRING_MODULE_DIR" ] || [ ! -f "$KEYRING_MODULE_DIR/pam_gnome_keyring.so" ]; then
-    unsafe_targets+=("$FINGERPRINT_STACK")
-    refusal_reason["$FINGERPRINT_STACK"]="it has no keyring line, and pam_gnome_keyring.so is not installed to add one with (gnome-keyring-pam on Fedora)"
-  elif pam_keyring_lines_can_be_added "$FINGERPRINT_STACK"; then
-    keyring_add_targets+=("$FINGERPRINT_STACK")
+  FINGERPRINT_ADD_SOURCE="$FINGERPRINT_STACK"
+elif FINGERPRINT_VENDOR="$(pam_fingerprint_vendor_stack /etc/pam.d)" \
+  && ! grep -qE "$PAM_KEYRING_AUTH_RE" "$FINGERPRINT_VENDOR" \
+  && ! grep -q pam_tpm_keyring_authtok.so "$FINGERPRINT_VENDOR"; then
+  # Fedora 45: gdm ships gdm-fingerprint in /usr/lib/pam.d only, and an
+  # upgrade from 44 left this tool's edited copy as a .rpmsave (GitHub issue
+  # #31). bin/lib.sh, PAM_FINGERPRINT_COPY_MARKER.
+  FINGERPRINT_ADD_SOURCE="$FINGERPRINT_VENDOR"
+fi
+if [ -n "$FINGERPRINT_ADD_SOURCE" ]; then
+  # The lines name a keyring module, so one has to be there to name: a missing
+  # module locks nobody out behind a control that cannot vote, but it is an
+  # error logged at every fingerprint login, for a keyring nothing can unlock
+  # anyway. And only the one that keeps this user's secrets: the token goes
+  # nowhere it is not needed.
+  if ! pam_keyring_module_pick "$KEYRING_MODULE_DIR"; then
+    unsafe_targets+=("$FINGERPRINT_ADD_SOURCE")
+    refusal_reason["$FINGERPRINT_ADD_SOURCE"]="$PAM_KEYRING_MODULE_REFUSAL"
   else
-    unsafe_targets+=("$FINGERPRINT_STACK")
-    refusal_reason["$FINGERPRINT_STACK"]="$PAM_INSERTION_REFUSAL"
+    PLANNED_KEYRING_MODULE="$PAM_KEYRING_MODULE_PICK"
+    pam_keyring_module_use "$PLANNED_KEYRING_MODULE"
+    if ! pam_keyring_lines_can_be_added "$FINGERPRINT_ADD_SOURCE"; then
+      unsafe_targets+=("$FINGERPRINT_ADD_SOURCE")
+      refusal_reason["$FINGERPRINT_ADD_SOURCE"]="$PAM_INSERTION_REFUSAL"
+    elif [ "$FINGERPRINT_ADD_SOURCE" = "$FINGERPRINT_STACK" ]; then
+      keyring_add_targets+=("$FINGERPRINT_STACK")
+    else
+      echo "Fingerprint logins go through $FINGERPRINT_ADD_SOURCE, and this"
+      echo "tool edits /etc/pam.d only. It can create $FINGERPRINT_STACK as a copy"
+      echo "of that file with the keyring lines added (pam_${PLANNED_KEYRING_MODULE}.so):"
+      echo "libpam then reads the copy instead, for good - gdm's updates to that file"
+      echo "stop reaching you until the copy is deleted. uninstall.sh deletes it while"
+      echo "it is still the vendor file plus those lines. README.md, 'How it works'."
+      if confirm "Create the copy?"; then
+        FINGERPRINT_COPY_FROM="$FINGERPRINT_ADD_SOURCE"
+        keyring_add_targets+=("$FINGERPRINT_STACK")
+      else
+        unsafe_targets+=("$FINGERPRINT_ADD_SOURCE")
+        refusal_reason["$FINGERPRINT_ADD_SOURCE"]="libpam reads it from ${FINGERPRINT_ADD_SOURCE%/*}, and the copy in /etc/pam.d was declined"
+      fi
+      echo
+    fi
+  fi
+fi
+
+# A copy an earlier run made, whose original gdm has updated since, or which
+# somebody has edited: it still shadows the vendor file, and keeps what it
+# had. Said, not fixed - the difference may be somebody's own.
+if [ -f "$DATA_DIR/$PAM_FINGERPRINT_COPY_MARKER" ] && [ -f "$FINGERPRINT_STACK" ] \
+  && pam_keyring_lines_are_ours "$FINGERPRINT_STACK"; then
+  FINGERPRINT_VENDOR="$(pam_config_file "$PAM_FINGERPRINT_SERVICE" /usr/lib/pam.d || true)"
+  if [ -n "$FINGERPRINT_VENDOR" ] \
+    && ! pam_fingerprint_copy_is_pristine "$FINGERPRINT_STACK" "$FINGERPRINT_VENDOR"; then
+    echo "Note: $FINGERPRINT_STACK, the copy an earlier run made, no longer matches"
+    echo "$FINGERPRINT_VENDOR apart from this tool's lines: gdm updated that file, or"
+    echo "the copy was edited. libpam keeps reading the copy. To see what differs:"
+    echo "  diff $FINGERPRINT_VENDOR $FINGERPRINT_STACK"
+    echo "To take gdm's version: sudo rm $FINGERPRINT_STACK, then re-run this."
+    echo
   fi
 fi
 
@@ -531,9 +586,12 @@ fi
 # of PR #24). Wiring it means a copy in /etc/pam.d first, which then replaces
 # the vendor file for good, package updates and all. That is the admin's call
 # to make, as README's polkit recipe makes it, so it is listed with what to
-# do rather than done. See bin/lib.sh, pam_stacks_outside().
+# do rather than done - except gdm-fingerprint, which 1d' above offers to copy
+# itself, and has listed already when it does not. See bin/lib.sh,
+# pam_stacks_outside().
 mapfile -t vendor_stacks < <(pam_stacks_outside /etc/pam.d)
 for c in "${vendor_stacks[@]}"; do
+  [ "$c" != "$FINGERPRINT_ADD_SOURCE" ] || continue
   unsafe_targets+=("$c")
   refusal_reason["$c"]="libpam reads it from ${c%/*}, and this tool edits /etc/pam.d only: copy it there, then re-run (README.md, 'How it works')"
 done
@@ -745,13 +803,24 @@ if [ "$NEED_TSS_ADD" = true ]; then
   echo "     continues inside 'sg tss', so no logout is needed."
   n=$((n + 1))
 fi
-if [ "$DO_BUILD" = true ]; then
+# A machine whose secrets oo7 keeps (Fedora 45) may have no gnome-keyring
+# units at all, and step 3 then masks nothing: the plan says so by leaving it
+# out.
+GK_UNITS=false
+if systemctl --user list-unit-files 'gnome-keyring-daemon.*' 2>/dev/null | grep -q gnome-keyring-daemon; then
+  GK_UNITS=true
+fi
+if [ "$DO_BUILD" = true ] && [ "$GK_UNITS" = true ]; then
   echo "  $n. Compile + install the PAM module and helper, and mask systemd's"
   echo "     eager gnome-keyring-daemon startup (sudo)."
-else
+  n=$((n + 1))
+elif [ "$DO_BUILD" = true ]; then
+  echo "  $n. Compile + install the PAM module and helper (sudo)."
+  n=$((n + 1))
+elif [ "$GK_UNITS" = true ]; then
   echo "  $n. Mask systemd's eager gnome-keyring-daemon startup."
+  n=$((n + 1))
 fi
-n=$((n + 1))
 if [ "$UPGRADE" = true ]; then
   echo "  $n. Keep your sealed secret if it still unseals with the updated helper"
   echo "     (checked with sudo, nothing shown); re-seal only if it does not."
@@ -795,7 +864,11 @@ if [ "${#unsafe_wired[@]}" -gt 0 ]; then
     # to the copy taken before they were added - but only when that copy is
     # there to prove they were ours. Lines of the same shape somebody wrote
     # stay (bin/lib.sh, pam_keyring_exact_original).
-    if pam_keyring_exact_original "$c" >/dev/null; then
+    if [ "$c" = "$FINGERPRINT_STACK" ] && [ -f "$DATA_DIR/$PAM_FINGERPRINT_COPY_MARKER" ] \
+      && pam_fingerprint_copy_is_pristine "$c" \
+        "$(pam_config_file "$PAM_FINGERPRINT_SERVICE" /usr/lib/pam.d || echo /nonexistent)"; then
+      echo "       (by deleting the copy of the vendor file an earlier run made there)"
+    elif pam_keyring_exact_original "$c" >/dev/null; then
       echo "       (and the two keyring lines it added there, from the pre-install copy)"
     elif pam_keyring_lines_are_ours "$c"; then
       echo "       (its two keyring lines stay: no pre-install copy proves they are this tool's)"
@@ -806,10 +879,18 @@ fi
 if [ "${#keyring_add_targets[@]}" -gt 0 ]; then
   # Printed from the file itself, so it shows where the lines land in it.
   for c in "${keyring_add_targets[@]}"; do
-    echo "  $n. Give ${c##*/} the keyring lines it has none of, with the TPM helper"
-    echo "     between them (backed up). None of the three can vote, so the stack"
-    echo "     lets in exactly whom it let in before:"
-    pam_keyring_lines_preview "$c"
+    if [ -n "$FINGERPRINT_COPY_FROM" ] && [ "$c" = "$FINGERPRINT_STACK" ]; then
+      echo "  $n. Create $c as a copy of $FINGERPRINT_COPY_FROM, which it then"
+      echo "     replaces, with the keyring lines it has none of and the TPM helper"
+      echo "     between them. None of the three can vote, so the stack lets in"
+      echo "     exactly whom it let in before:"
+      pam_keyring_lines_preview "$FINGERPRINT_COPY_FROM"
+    else
+      echo "  $n. Give ${c##*/} the keyring lines it has none of, with the TPM helper"
+      echo "     between them (backed up). None of the three can vote, so the stack"
+      echo "     lets in exactly whom it let in before:"
+      pam_keyring_lines_preview "$c"
+    fi
     n=$((n + 1))
   done
 fi
@@ -820,7 +901,8 @@ if [ "${#targets[@]}" -gt 0 ]; then
   echo "  $n. Wire the TPM helper into these, in /etc/pam.d (all backed up):"
   echo "       $(pam_names "${targets[@]}")"
   echo "     + auth  optional  pam_tpm_keyring_authtok.so  <-- new, above the"
-  echo "       auth  optional  pam_gnome_keyring.so         existing line"
+  echo "       auth  optional  pam_gnome_keyring.so         first existing keyring"
+  echo "                       (or pam_oo7.so)              line"
   n=$((n + 1))
 fi
 # Last, because that is when it happens: only once a stack is wired, so a run
@@ -1067,7 +1149,7 @@ wired_stacks=()
 already_wired=()
 unwired_stacks=()
 if [ "${#candidates[@]}" -eq 0 ] && [ "${#keyring_add_targets[@]}" -eq 0 ]; then
-  echo "No service in /etc/pam.d has an auth-phase pam_gnome_keyring.so line -"
+  echo "No service in /etc/pam.d has an auth-phase keyring line -"
   echo "password logins are already fixed by the mask above. See README.md."
 else
   for TARGET in "${candidates[@]}"; do
@@ -1108,7 +1190,18 @@ else
       # of the same shape somebody wrote stay where they are (review of PR
       # #24). Neither the keyring lines nor ours can vote.
       ORIGINAL="$(pam_keyring_exact_original "$TARGET" || true)"
-      if [ -n "$ORIGINAL" ]; then
+      # A copy of the vendor file this tool made goes altogether, back to the
+      # vendor file - while it is still that file plus our lines.
+      FINGERPRINT_VENDOR=""
+      if [ "$TARGET" = "$FINGERPRINT_STACK" ] && [ -f "$DATA_DIR/$PAM_FINGERPRINT_COPY_MARKER" ]; then
+        FINGERPRINT_VENDOR="$(pam_config_file "$PAM_FINGERPRINT_SERVICE" /usr/lib/pam.d || true)"
+      fi
+      if [ -n "$FINGERPRINT_VENDOR" ] \
+        && pam_fingerprint_copy_is_pristine "$TARGET" "$FINGERPRINT_VENDOR"; then
+        backup_pam_file "$TARGET"
+        sudo rm -f "$TARGET"
+        rm -f "$DATA_DIR/$PAM_FINGERPRINT_COPY_MARKER"
+      elif [ -n "$ORIGINAL" ]; then
         pam_file_write "$TARGET" "$ORIGINAL"
       else
         backup_pam_file "$TARGET"
@@ -1117,9 +1210,9 @@ else
       unwired_stacks+=("$TARGET")
       continue
     fi
-    if ! grep -qE "$PAM_GNOME_KEYRING_AUTH_RE" "$TARGET"; then
+    if ! grep -qE "$PAM_KEYRING_AUTH_RE" "$TARGET"; then
       echo "$TARGET changed since the plan above was printed (no auth-phase" >&2
-      echo "pam_gnome_keyring.so line any more) - left untouched." >&2
+      echo "keyring line any more) - left untouched." >&2
       continue
     fi
     # Re-checked here, not just when the plan was built, for the same reason
@@ -1132,7 +1225,7 @@ else
       continue
     fi
     backup_pam_file "$TARGET"
-    sudo sed -E -i "/${PAM_GNOME_KEYRING_AUTH_RE}/i ${PAM_TPM_LINE}" "$TARGET"
+    pam_tpm_line_insert "$TARGET"
     wired_stacks+=("$TARGET")
   done
   for TARGET in "${keyring_add_targets[@]}"; do
@@ -1140,27 +1233,74 @@ else
     # is: the package install between the plan and this write can replace the
     # file, and a gdm upgrade ships its own gdm-fingerprint. That includes a
     # file that has gained a keyring line of its own since, which the check
-    # refuses by name.
+    # refuses by name - and a machine whose keyring module has changed since.
+    SOURCE="$TARGET"
+    if [ -n "$FINGERPRINT_COPY_FROM" ] && [ "$TARGET" = "$FINGERPRINT_STACK" ]; then
+      SOURCE="$FINGERPRINT_COPY_FROM"
+      if [ "$(pam_fingerprint_vendor_stack /etc/pam.d || true)" != "$SOURCE" ]; then
+        echo "$TARGET appeared, or libpam no longer reads $SOURCE, since the plan" >&2
+        echo "was printed - no copy made. Re-run to reconsider it." >&2
+        continue
+      fi
+    fi
     PAM_INSERTION_REFUSAL=""
-    if [ ! -f "$TARGET" ] || ! pam_keyring_lines_can_be_added "$TARGET"; then
-      echo "$TARGET changed since the plan was printed${PAM_INSERTION_REFUSAL:+ ($PAM_INSERTION_REFUSAL)}" >&2
+    pam_keyring_module_pick "$KEYRING_MODULE_DIR" || true
+    if [ "$PAM_KEYRING_MODULE_PICK" != "$PLANNED_KEYRING_MODULE" ]; then
+      echo "The keyring module changed since the plan was printed (pam_$PLANNED_KEYRING_MODULE.so" >&2
+      echo "then) - $TARGET left untouched. Re-run to reconsider it." >&2
+      continue
+    fi
+    if [ ! -f "$SOURCE" ] || ! pam_keyring_lines_can_be_added "$SOURCE"; then
+      echo "$SOURCE changed since the plan was printed${PAM_INSERTION_REFUSAL:+ ($PAM_INSERTION_REFUSAL)}" >&2
       echo "- left untouched. Re-run to reconsider it." >&2
       continue
     fi
     REWRITTEN="$(mktemp)"
-    pam_keyring_lines_add <"$TARGET" >"$REWRITTEN"
+    pam_keyring_lines_add <"$SOURCE" >"$REWRITTEN"
     # Login-critical file, so refuse anything that is not recognisably the
     # same file plus exactly our three lines: the round trip has to hold, and
     # taking them out has to give back every line of the original, in order.
     # `awk 1` ends a last line that had no newline, as the filter does.
     if ! pam_keyring_lines_are_ours "$REWRITTEN" \
-      || ! pam_keyring_lines_remove <"$REWRITTEN" | cmp -s - <(awk 1 "$TARGET"); then
-      echo "Unexpected result adding the keyring lines to $TARGET - left it untouched." >&2
+      || ! pam_keyring_lines_remove <"$REWRITTEN" | cmp -s - <(awk 1 "$SOURCE"); then
+      echo "Unexpected result adding the keyring lines to $SOURCE - left it untouched." >&2
       rm -f "$REWRITTEN"
       continue
     fi
-    pam_file_write "$TARGET" "$REWRITTEN"
+    if [ "$SOURCE" = "$TARGET" ]; then
+      pam_file_write "$TARGET" "$REWRITTEN"
+      # A file that was already there is not this tool's copy, whatever a
+      # marker left from an earlier one says.
+      rm -f "$REWRITTEN" "$DATA_DIR/$PAM_FINGERPRINT_COPY_MARKER"
+      wired_stacks+=("$TARGET")
+      continue
+    fi
+    # The copy. install, not cp, for the reason polkit_fprintd_add() gives:
+    # the temporary file is 0600, and a stack only root could read would fail
+    # for the greeter. The new file takes /etc/pam.d's own SELinux label.
+    sudo install -o root -g root -m 0644 "$REWRITTEN" "$TARGET"
     rm -f "$REWRITTEN"
+    if [ "$(pam_config_file "$PAM_FINGERPRINT_SERVICE")" != "$TARGET" ] \
+      || ! pam_fingerprint_copy_is_pristine "$TARGET" "$SOURCE"; then
+      # Not left for the next login to find. The file did not exist a moment
+      # ago, so deleting it is exactly the state before.
+      sudo rm -f "$TARGET"
+      echo "$TARGET did not read back as written - deleted again, so libpam" >&2
+      echo "keeps reading $SOURCE." >&2
+      continue
+    fi
+    mkdir -p "$DATA_DIR"
+    # What lets uninstall.sh delete the copy again. See bin/lib.sh,
+    # PAM_FINGERPRINT_COPY_MARKER.
+    {
+      echo "# written by install.sh at $RUN_TS: it created"
+      echo "#   $TARGET"
+      echo "# as a copy of $SOURCE with the TPM helper and the"
+      echo "# pam_${PLANNED_KEYRING_MODULE}.so lines added. uninstall.sh offers to delete it."
+      echo "$SOURCE"
+    } >"$DATA_DIR/$PAM_FINGERPRINT_COPY_MARKER"
+    chmod 0644 "$DATA_DIR/$PAM_FINGERPRINT_COPY_MARKER"
+    echo "Created $TARGET from $SOURCE. Undo: uninstall.sh, or sudo rm $TARGET"
     wired_stacks+=("$TARGET")
   done
   [ "${#wired_stacks[@]}" -eq 0 ] || echo "Wired: ${wired_stacks[*]##*/}"
