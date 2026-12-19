@@ -471,13 +471,23 @@ and `oo7-daemon` has to unlock the login keyring with the password from the
 TPM. uninstall.sh has to delete the copy, or keep it when gdm has updated the
 original. Opt-in and not in CI, for the same reasons as above.
 
-## What even the VM layer doesn't cover, and why
+## The GDM layer: `test/vm/run-gdm-upgrade-test.sh`
 
-A real graphical login (GDM prompting for and reading a fingerprint) isn't
-exercised here either - that needs a full desktop session inside the VM,
-not just a booted OS. `libfprint` ships a virtual/test fingerprint device
-driver (used in its own CI) that could exercise that path inside a VM
-without physical hardware, but automating a real GDM greeter reliably is a
-meaningfully heavier, more failure-prone undertaking than the headless
-seal/unseal round trip above - not implemented here. `virt-manager` makes
-building such a VM by hand easy through its GUI, for manual testing.
+```bash
+test/vm/run-gdm-upgrade-test.sh   # or: make test-vm-gdm
+```
+
+GitHub issue #31 on a real desktop. GDM, GNOME Shell and fprintd are Fedora's
+own, every login is the first one after a cold boot, and the finger is
+libfprint's virtual reader, which Fedora builds in. Fedora 44 with 1.7.1 logs
+in by finger with the keyring unlocked. After the upgrade to Fedora 45 the same
+login leaves it locked. With this checkout a wrong finger stays out, and the
+right one unlocks oo7, with the secret stored on Fedora 44 still in it. GNOME
+51 gets the workaround from RHBZ #2549082, or it would not ask for a finger at
+the first login. About 15 minutes; opt-in and not in CI. A failed check leaves
+a screenshot in `~/.cache/tpm-keyring-unlock-vm-test`.
+
+## What no layer covers
+
+A real fingerprint reader and a real TPM chip, other than by hand on the
+maintainer's machine.

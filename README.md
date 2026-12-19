@@ -236,9 +236,10 @@ It asks before each step. Your keyring password is never changed.
 
 Built and verified on one real machine, with Ubuntu, GNOME and GDM. Tested in
 VMs on Ubuntu 24.04 and on Fedora 44 and 45 with SELinux enforcing, with a
-stand-in for the fingerprint reader. Other GNOME distros, display managers and aarch64 should work. KDE with
-KWallet, machines without TPM 2.0 or Secure Boot, and other init systems will
-not. See [`test/README.md`](test/README.md) for what is covered.
+virtual fingerprint reader. Other GNOME distros, display managers and aarch64
+should work. KDE with KWallet, machines without TPM 2.0 or Secure Boot, and
+other init systems will not. See [`test/README.md`](test/README.md) for what
+is covered.
 
 ## Security
 

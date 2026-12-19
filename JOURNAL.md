@@ -8253,6 +8253,8 @@ Not checked: a real GDM on Fedora 45 with a real reader and the reporter's
 shell workaround, the upgrade itself from 44 to 45 (the VM starts as 45 with
 gdm's files put in place from the fixtures), and a machine with both keyring
 modules installed, which only the unit tests cover, with the daemon stubbed.
+**[Superseded the same day for GDM, the workaround and the upgrade: see "On a
+real desktop" below. A real reader is still not checked.]**
 
 **Why 1.7.2.** The owner's call (2026-12-19). The branch was first bumped to
 1.8.0, counting the oo7 support and the copy of gdm-fingerprint as new
@@ -8266,3 +8268,43 @@ as it was: `git show v1.7.1:README.md`; what it would have gained for Fedora
 45 is this entry. Every section the scripts point at by name is still there:
 "How it works", "SELinux", "Power-button LED", "Fingerprint for `sudo`", "What
 this protects". SECURITY.md linked to an anchor README no longer had; fixed.
+
+### On a real desktop: GDM, a virtual finger, and the upgrade itself
+
+The owner asked for a VM test of the whole case, then for it to stay as a
+test: `test/vm/run-gdm-upgrade-test.sh` (`make test-vm-gdm`). test/README had
+called this too heavy to automate. What made it feasible: Fedora's libfprint
+is built with the virtual drivers, so `FP_VIRTUAL_DEVICE=/run/.../sock` in
+fprintd's environment gives a reader that enrols and matches on `SCAN name`
+written to that socket. The keyboard is QEMU's, over QMP. fprintd's own domain
+is made permissive for the socket; `xdm_t` stays enforcing.
+
+What it showed, first by hand and then in the script:
+
+- Fedora 44 with 1.7.1: GDM says "(or swipe finger across reader)", the finger
+  logs in, gnome-keyring is unlocked.
+- After `dnf system-upgrade` to 45, `/etc/pam.d` holds exactly the reporter's
+  four `.rpmsave` files, and the finger logs in to a locked keyring. The issue,
+  reproduced.
+- Stock GNOME 51 starts no `gdm-fingerprint` at the first login and shows only
+  the password field, as its source said.
+- With this branch's `--upgrade` the sealed secret is kept, and the next
+  finger login unlocks oo7, which has taken over the keyring file from Fedora
+  44 with what was stored in it.
+- Three wrong fingers: the helper unseals, pam_oo7 logs "Stashed password to
+  try later in open session", and the login is still refused
+  (`op=PAM:authentication grantors=? ... res=failed`). No session opens, so the
+  token never reaches a daemon. That is what "none of the three can vote" has
+  to mean, seen on a real GDM. The test asks for the refusal in the audit log,
+  because "nobody is logged in" alone also passes when the touch got lost.
+
+Dead ends:
+
+- Patching only `if (!this._reauthOnly)` out of gnome-shell, or that and
+  `softReset`, leaves the greeter on an empty prompt after a cold boot: it
+  resets when fprintd reports the reader, before a user is picked. The version
+  in RHBZ #2549082, comment 3, has four changes and works.
+- An ssh login as the user starts their systemd instance and the secrets daemon
+  with it, before GDM does. The test looks at everything as root.
+- `ausearch` reads stdin when it is not a terminal and hangs over ssh without
+  `--input-logs`.

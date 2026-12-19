@@ -34,7 +34,7 @@ MODULE      := pam/pam_tpm_keyring_authtok.so
 
 INSTALL     ?= install
 
-.PHONY: all test test-regex test-led test-upgrade test-runtime test-packaging test-vm test-vm-selinux test-vm-fedora45 build install uninstall clean
+.PHONY: all test test-regex test-led test-upgrade test-runtime test-packaging test-vm test-vm-selinux test-vm-fedora45 test-vm-gdm build install uninstall clean
 
 # MUST stay the first rule in this file. `make` with no target is what every
 # packaging recipe runs (rpm's %make_build, dh_auto_build), and before this
@@ -82,6 +82,11 @@ test-vm-selinux:
 # unlocking the keyring. Opt-in, not in CI: a ~600 MB image.
 test-vm-fedora45:
 	./test/vm/run-fedora45-test.sh
+
+# The same issue on a real desktop: GDM logins with a virtual fingerprint
+# reader on Fedora 44, the upgrade to 45, and again. Opt-in, about 15 minutes.
+test-vm-gdm:
+	./test/vm/run-gdm-upgrade-test.sh
 
 # Just the PAM module runtime-behavior test (pamtester + fake helper).
 test-runtime:
