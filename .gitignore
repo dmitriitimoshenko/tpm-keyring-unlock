@@ -1,2 +1,4 @@
 *.so
 *.o
+/pam/*.so.helper-path
+/pam/*.so.helper-path.tmp
