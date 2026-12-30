@@ -1,5 +1,11 @@
 # Tests
 
+Run `make test-staging` separately to exercise the distribution packaging
+targets in a temporary directory. This uses the C compiler, PAM development
+headers, GNU make, coreutils and Python 3. It checks helper path changes,
+wrapper arguments, modes, paths containing spaces and preservation of local
+files on removal. It does not load the module or run the installed scripts.
+
 ```bash
 test/run-all.sh
 ```
